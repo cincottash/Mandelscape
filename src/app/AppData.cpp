@@ -27,12 +27,77 @@ QString g_folder;
 QTemporaryDir* g_temp = nullptr;   // deleted (with its contents) when the app exits
 bool g_override = false;
 
-#ifndef Q_OS_WIN
-QString choiceFile()
+QString g_takenOver;
+bool g_oldNameChecked = false;
+QString g_testBase, g_testOrg;   // tests: folders and registry key of their own (setLocationsForTests)
+
+// The system's folder for app data (%LOCALAPPDATA%, ~/.local/share) and for settings (~/.config)
+QString dataBase()
 {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)).filePath(QStringLiteral(APP_NAME "/data_folder"));
+    return g_testBase.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) : g_testBase;
+}
+[[maybe_unused]] QString configBase()
+{
+    return g_testBase.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+                                : g_testBase + QStringLiteral("/config");
+}
+[[maybe_unused]] QString registryKey(const char* app)
+{
+    const QString org = g_testOrg.isEmpty() ? QStringLiteral(APP_ORG) : g_testOrg;
+    return QStringLiteral("HKEY_CURRENT_USER\\Software\\%1\\%2").arg(org, QString::fromLatin1(app));
+}
+
+#ifndef Q_OS_WIN
+QString choiceFile(const char* app = APP_NAME)
+{
+    return QDir(configBase()).filePath(QString::fromLatin1(app) + QStringLiteral("/data_folder"));
 }
 #endif
+
+// The folder chosen under the app's old name (empty if none was ever chosen)
+QString oldChoice()
+{
+#ifdef Q_OS_WIN
+    QSettings reg(registryKey(APP_OLD_NAME), QSettings::NativeFormat);
+    return reg.value(QStringLiteral("DataFolder")).toString();
+#else
+    QFile f(choiceFile(APP_OLD_NAME));
+    return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).trimmed() : QString();
+#endif
+}
+
+bool samePath(const QString& a, const QString& b)
+{
+#ifdef Q_OS_WIN
+    const Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity cs = Qt::CaseSensitive;
+#endif
+    return QDir::cleanPath(QDir::fromNativeSeparators(a)).compare(QDir::cleanPath(QDir::fromNativeSeparators(b)), cs) == 0;
+}
+
+// The app was called APP_OLD_NAME before: the first start under the new name takes over the folder chosen then.
+// The old default folder (named after the app) is renamed to the new name; a folder the user picked stays where it
+// is. Runs once, only while nothing has been chosen under the new name.
+void takeOverOldName()
+{
+    if (g_oldNameChecked) return;
+    g_oldNameChecked = true;
+    if (!rememberedChoice().isEmpty()) return;
+    const QString old = oldChoice();
+    if (old.isEmpty()) return;
+    QString choice = old;
+    if (old != kNone) {
+        if (!QDir(old).exists()) return;   // gone: the first-run window asks again
+        const QString base = dataBase();
+        const QString newDefault = QDir::cleanPath(QDir(base).filePath(QStringLiteral(APP_NAME)));
+        if (samePath(old, QDir(base).filePath(QStringLiteral(APP_OLD_NAME))) && !QDir(newDefault).exists()
+            && QDir().rename(QDir::cleanPath(QDir::fromNativeSeparators(old)), newDefault))
+            choice = QDir::toNativeSeparators(newDefault);
+    }
+    rememberChoice(choice);
+    g_takenOver = choice;   // the note is worded later, once the language is known
+}
 
 // Ask where to keep app data. Returns the folder, kNone, or empty if cancelled.
 QString ask(QWidget* parent, const QString& current, bool firstRun)
@@ -108,14 +173,21 @@ QString suggestedFolder()
 {
     // The system's folder for app data, then the app's name: %LOCALAPPDATA%\<App> on Windows, ~/.local/share/<App>
     // on Linux. (Qt's own app folder, AppLocalDataLocation, would add the publisher's name in between.)
-    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    return QDir::toNativeSeparators(QDir(base).filePath(QStringLiteral(APP_NAME)));
+    return QDir::toNativeSeparators(QDir(dataBase()).filePath(QStringLiteral(APP_NAME)));
+}
+
+void setLocationsForTests(const QString& base, const QString& org)
+{
+    g_testBase = base;
+    g_testOrg = org;
+    g_oldNameChecked = false;
+    g_takenOver.clear();
 }
 
 QString rememberedChoice()
 {
 #ifdef Q_OS_WIN
-    QSettings reg(QStringLiteral("HKEY_CURRENT_USER\\Software\\" APP_ORG "\\" APP_NAME), QSettings::NativeFormat);
+    QSettings reg(registryKey(APP_NAME), QSettings::NativeFormat);
     return reg.value(QStringLiteral("DataFolder")).toString();
 #else
     QFile f(choiceFile());
@@ -126,7 +198,7 @@ QString rememberedChoice()
 void rememberChoice(const QString& folder)
 {
 #ifdef Q_OS_WIN
-    QSettings reg(QStringLiteral("HKEY_CURRENT_USER\\Software\\" APP_ORG "\\" APP_NAME), QSettings::NativeFormat);
+    QSettings reg(registryKey(APP_NAME), QSettings::NativeFormat);
     reg.setValue(QStringLiteral("DataFolder"), folder);
 #else
     QDir().mkpath(QFileInfo(choiceFile()).path());
@@ -137,6 +209,7 @@ void rememberChoice(const QString& folder)
 
 QString knownSettingsFile(const QString& override)
 {
+    if (override.isEmpty()) takeOverOldName();   // the old name's language and settings count too
     const QString choice = override.isEmpty() ? rememberedChoice() : override;
     if (choice.isEmpty() || choice == kNone || !QDir(choice).exists()) return {};
     return QDir(choice).filePath(QStringLiteral("settings.json"));
@@ -146,6 +219,7 @@ QString resolve(const QString& override, QWidget* parent)
 {
     g_override = !override.isEmpty();
     if (!override.isEmpty()) return useFolder(override) ? g_folder : QString();
+    takeOverOldName();
     QString choice = rememberedChoice();
     if (choice.isEmpty() || (choice != kNone && !QDir(choice).exists() && !QDir().mkpath(choice))) {
         choice = ask(parent, choice, true);
@@ -157,6 +231,14 @@ QString resolve(const QString& override, QWidget* parent)
 
 bool isTemporary() { return g_temp != nullptr; }
 bool usesOverride() { return g_override; }
+QString takenOverNote()
+{
+    if (g_takenOver.isEmpty()) return {};
+    if (g_takenOver == kNone)
+        return T("%1 is the new name of %2. Settings are still not kept.").arg(QStringLiteral(APP_TITLE), QStringLiteral(APP_OLD_NAME));
+    return T("%1 is the new name of %2: its settings, Gallery and places are kept in %3.")
+        .arg(QStringLiteral(APP_TITLE), QStringLiteral(APP_OLD_NAME), g_takenOver);
+}
 QString folder() { return g_folder; }
 QString settingsFile() { return QDir(g_folder).filePath(QStringLiteral("settings.json")); }
 

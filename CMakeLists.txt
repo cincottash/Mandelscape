@@ -1,8 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 
 # The app's name lives here (and nowhere else): rename it in one place.
-set(APP_NAME "mandelbrotSet")
-set(APP_TITLE "Mandelbrot Set")
+set(APP_NAME "Mandelscape")
+set(APP_TITLE "Mandelscape")
+# The name the app had before (v0.0.6 and older): its settings folder and saved choices are taken over once.
+set(APP_OLD_NAME "mandelbrotSet")
 set(APP_ORG "cincottash")
 project(${APP_NAME} VERSION 0.1.0 LANGUAGES CXX)
 # Release builds pass the real version (e.g. -DRELEASE_VERSION=1.2.3); local builds show 0.1.0-dev.
@@ -66,7 +68,8 @@ add_library(engine STATIC ${CORE_SOURCES})
 target_include_directories(engine PUBLIC src ${MPFR_INCLUDE_DIR})
 target_link_libraries(engine PUBLIC Qt6::Gui Qt6::OpenGL ${MPFR_LIBRARY} ${GMP_LIBRARY})
 target_compile_definitions(engine PUBLIC
-    APP_NAME="${APP_NAME}" APP_TITLE="${APP_TITLE}" APP_ORG="${APP_ORG}" APP_VERSION="${APP_VERSION}")
+    APP_NAME="${APP_NAME}" APP_TITLE="${APP_TITLE}" APP_ORG="${APP_ORG}" APP_VERSION="${APP_VERSION}"
+    APP_OLD_NAME="${APP_OLD_NAME}")
 qt_add_resources(engine shaders PREFIX "/shaders" BASE src/render/shaders FILES
     src/render/shaders/iterate.comp src/render/shaders/colorize.frag src/render/shaders/display.frag
     src/render/shaders/fullscreen.vert src/render/shaders/boxes.comp src/render/shaders/bloom.frag

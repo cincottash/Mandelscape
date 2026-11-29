@@ -1,14 +1,17 @@
-# Mandelbrot Set
+# Mandelscape
 
 Explore the Mandelbrot and Julia sets on your graphics card, zooming as deep as you like: past 10⁻³⁰⁰,
 10⁻¹⁰⁰⁰ and beyond, in real time. Color them dozens of ways, let the autopilot dive forever, and record zoom
 movies, including seamless loops that repeat endlessly.
 
+*Mandelscape was called mandelbrotSet up to v0.0.6. The first start under the new name keeps your settings,
+Gallery and places, and location files open in every version.*
+
 ![The main window](docs/window.png)
 
 ## Download
 
-Get `mandelbrotSet.exe` (Windows) from the [Releases](https://github.com/cincottash/mandelbrotSet/releases) page.
+Get `Mandelscape.exe` (Windows) from the [Releases](https://github.com/cincottash/Mandelscape/releases) page.
 It is one file: nothing to install. It needs a graphics card with OpenGL 4.3 (any card from about 2012 on).
 A Linux AppImage is built too and is **experimental**: it hasn't been run on a real Linux desktop yet, and MP4
 movies are Windows only there (WebP, GIF and PNG frames work).
@@ -142,14 +145,14 @@ drawn in pieces, so memory is never the limit.
 <summary><b>Command line</b></summary>
 
 ```
-mandelbrotSet.exe [location.json]                       open a location
-mandelbrotSet.exe --render location.json --out picture.png [--size 3840x2160] [--anti-aliasing 2]
-mandelbrotSet.exe --record location.json --out zoom.mp4 [--size 1920x1080] [--seconds 20] [--fps 30]
-                  [--anti-aliasing 2] [--loop]          a zoom movie (.mp4, .webp, .gif, or a folder for PNG frames)
-                  [--full-quality]                      every frame computed on its own (slower)
-mandelbrotSet.exe --screenshot window.png               a picture of the window (no dialogs; for checks)
-mandelbrotSet.exe --data-folder FOLDER                  keep settings in FOLDER for this run
-mandelbrotSet.exe --language es                         Spanish (es) or English (en) for this run only
+Mandelscape.exe [location.json]                         open a location
+Mandelscape.exe --render location.json --out picture.png [--size 3840x2160] [--anti-aliasing 2]
+Mandelscape.exe --record location.json --out zoom.mp4 [--size 1920x1080] [--seconds 20] [--fps 30]
+                [--anti-aliasing 2] [--loop]            a zoom movie (.mp4, .webp, .gif, or a folder for PNG frames)
+                [--full-quality]                        every frame computed on its own (slower)
+Mandelscape.exe --screenshot window.png                 a picture of the window (no dialogs; for checks)
+Mandelscape.exe --data-folder FOLDER                    keep settings in FOLDER for this run
+Mandelscape.exe --language es                           Spanish (es) or English (en) for this run only
 ```
 
 Exit codes: 0 done, 2 bad arguments or file, 3 no OpenGL 4.3, 4 rendering failed, 5 couldn't save.
@@ -173,7 +176,7 @@ Plain JSON, readable on any computer (numbers are written as text, never in the 
 ```
 
 `scale` is half the view's height in the plane. The center keeps every digit the zoom needs. Missing color
-settings keep their defaults.
+settings keep their defaults. The `format` name dates from before the app was renamed, and stays.
 
 </details>
 

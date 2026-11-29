@@ -1,4 +1,4 @@
-# Builds mandelbrotSet for Windows (a single mandelbrotSet.exe) and Linux (mandelbrotSet-x86_64.AppImage).
+# Builds Mandelscape for Windows (a single Mandelscape.exe) and Linux (Mandelscape-x86_64.AppImage).
 #
 # - Pull requests and manual runs: build both, check that each starts, and keep them as downloadable artifacts of
 #   the run for 14 days (nothing is published).
@@ -92,10 +92,10 @@ jobs:
             -DCMAKE_PREFIX_PATH=/ucrt64/qt6-static -DRELEASE_VERSION=${{ needs.version.outputs.version }}
           cmake --build build
           mkdir -p dist
-          cp build/mandelbrotSet.exe dist/
+          cp build/Mandelscape.exe dist/
           ls -l dist
           # Fail if the exe needs any DLL that isn't part of Windows.
-          if objdump -p dist/mandelbrotSet.exe | grep "DLL Name" | grep -iE "lib(stdc|gcc|winpthread|png|z|freetype|harfbuzz|crypto|mpfr|gmp|webp)|Qt6"; then
+          if objdump -p dist/Mandelscape.exe | grep "DLL Name" | grep -iE "lib(stdc|gcc|winpthread|png|z|freetype|harfbuzz|crypto|mpfr|gmp|webp)|Qt6"; then
             echo "The exe depends on DLLs that aren't part of Windows"; exit 1
           fi
 
@@ -104,19 +104,19 @@ jobs:
         run: |
           $data = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\appdata"
           # Draws the window off-screen to a picture and exits: proves Qt, its plugins and the UI all load.
-          $p = Start-Process dist/mandelbrotSet.exe -ArgumentList "--screenshot", "$env:RUNNER_TEMP\shot.png" -PassThru -Wait
+          $p = Start-Process dist/Mandelscape.exe -ArgumentList "--screenshot", "$env:RUNNER_TEMP\shot.png" -PassThru -Wait
           if ($p.ExitCode -ne 0 -or -not (Test-Path "$env:RUNNER_TEMP\shot.png")) { throw "The screenshot check failed (exit $($p.ExitCode))" }
           $env:QT_QPA_PLATFORM = "offscreen"
-          $p = Start-Process dist/mandelbrotSet.exe -ArgumentList "--data-folder", "$data" -PassThru
+          $p = Start-Process dist/Mandelscape.exe -ArgumentList "--data-folder", "$data", "--language", "en" -PassThru
           Start-Sleep -Seconds 15
-          if ($p.HasExited) { throw "mandelbrotSet.exe exited early with code $($p.ExitCode)" }
+          if ($p.HasExited) { throw "Mandelscape.exe exited early with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id -Force
-          "mandelbrotSet.exe started and kept running"
+          "Mandelscape.exe started and kept running"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: mandelbrotSet-windows
-          path: dist/mandelbrotSet.exe
+          name: Mandelscape-windows
+          path: dist/Mandelscape.exe
           retention-days: 14
 
   linux:
@@ -154,29 +154,29 @@ jobs:
           curl -fsSL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           curl -fsSL -o linuxdeploy-plugin-qt https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           chmod +x linuxdeploy linuxdeploy-plugin-qt
-          cp resources/icon.svg mandelbrotSet.svg
-          ./linuxdeploy --appdir AppDir --executable build/mandelbrotSet \
-            --desktop-file packaging/linux/mandelbrotSet.desktop --icon-file mandelbrotSet.svg \
+          cp resources/icon.svg Mandelscape.svg
+          ./linuxdeploy --appdir AppDir --executable build/Mandelscape \
+            --desktop-file packaging/linux/Mandelscape.desktop --icon-file Mandelscape.svg \
             --plugin qt --output appimage
           mkdir -p dist
-          mv Mandelbrot*.AppImage dist/mandelbrotSet-x86_64.AppImage 2>/dev/null || mv *.AppImage dist/mandelbrotSet-x86_64.AppImage
+          mv Mandelscape*.AppImage dist/Mandelscape-x86_64.AppImage 2>/dev/null || mv *.AppImage dist/Mandelscape-x86_64.AppImage
           ls -l dist
 
       - name: Check the AppImage starts (on a virtual X11 display with software OpenGL)
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
-          xvfb-run -a ./dist/mandelbrotSet-x86_64.AppImage --screenshot "$RUNNER_TEMP/shot.png"
+          xvfb-run -a ./dist/Mandelscape-x86_64.AppImage --screenshot "$RUNNER_TEMP/shot.png"
           test -s "$RUNNER_TEMP/shot.png"
           xvfb-run -a env QT_QPA_PLATFORM=wayland XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-0 \
-            ./dist/mandelbrotSet-x86_64.AppImage --screenshot "$RUNNER_TEMP/wayland.png"
+            ./dist/Mandelscape-x86_64.AppImage --screenshot "$RUNNER_TEMP/wayland.png"
           test -s "$RUNNER_TEMP/wayland.png"
           echo "Started through X11, also with QT_QPA_PLATFORM=wayland"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: mandelbrotSet-linux
-          path: dist/mandelbrotSet-x86_64.AppImage
+          name: Mandelscape-linux
+          path: dist/Mandelscape-x86_64.AppImage
           retention-days: 14
 
   release:
@@ -200,5 +200,5 @@ jobs:
         run: |
           ls -l dist
           gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Mandelbrot Set $VERSION" --generate-notes \
-            dist/mandelbrotSet.exe dist/mandelbrotSet-x86_64.AppImage
+            --title "Mandelscape $VERSION" --generate-notes \
+            dist/Mandelscape.exe dist/Mandelscape-x86_64.AppImage

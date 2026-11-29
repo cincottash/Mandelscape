@@ -11,6 +11,8 @@
 namespace core {
 
 namespace {
+// The file format's name, from before the app was called Mandelscape. It stays, so files saved by any version open
+// in every other.
 const QString kFormat = QStringLiteral("mandelbrotSet location");
 constexpr int kVersion = 1;
 }  // namespace

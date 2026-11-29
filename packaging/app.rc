@@ -16,10 +16,10 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "cincottash"
-            VALUE "FileDescription", "Explore the Mandelbrot and Julia sets"
+            VALUE "FileDescription", "Mandelscape"
             VALUE "LegalCopyright", "Copyright (C) 2026 cincottash. GPL-3.0."
-            VALUE "ProductName", "Mandelbrot Set"
-            VALUE "OriginalFilename", "mandelbrotSet.exe"
+            VALUE "ProductName", "Mandelscape"
+            VALUE "OriginalFilename", "Mandelscape.exe"
         END
     END
     BLOCK "VarFileInfo"
