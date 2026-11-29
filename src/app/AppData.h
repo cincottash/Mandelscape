@@ -20,6 +20,12 @@ QString knownSettingsFile(const QString& override);
 QString resolve(const QString& override, QWidget* parent);
 bool isTemporary();
 bool usesOverride();                        // this run's folder came from --data-folder
+// The first start under the new name took over the old name's settings (see APP_OLD_NAME): a line for the
+// Activity log, or empty.
+QString takenOverNote();
+// Tests: the system's app-data folder becomes `base` (settings files under base/config) and the registry key
+// HKCU\Software\<org>, so nothing of the real app is read or changed. Empty strings go back to the real ones.
+void setLocationsForTests(const QString& base, const QString& org);
 QString settingsFile();                     // <folder>/settings.json
 QString folder();
 // File > Settings > Change app data folder: ask, move settings.json, remember. False if cancelled.

@@ -66,7 +66,7 @@
 
 namespace {
 
-const QString kWebsite = QStringLiteral("https://github.com/cincottash/mandelbrotSet");
+const QString kWebsite = QStringLiteral("https://github.com/cincottash/Mandelscape");
 
 QString placesFile() { return QDir(appdata::folder()).filePath(QStringLiteral("places.json")); }
 
@@ -206,6 +206,7 @@ MainWindow::MainWindow(Settings& s, bool interactive, QWidget* parent)
 
     log(T("Ready. Scroll to zoom, drag to move, right-drag to turn, right-click for more."));
     if (appdata::isTemporary()) log(T("Settings are not kept: this run uses a temporary folder."));
+    if (m_interactive && !appdata::takenOverNote().isEmpty()) log(appdata::takenOverNote());
     rememberView();
     QTimer::singleShot(600, this, [this] { renderBuiltInThumbnails(); });
 }

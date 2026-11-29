@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Mandelbrot Set
+Name=Mandelscape
 Comment=Explore the Mandelbrot and Julia sets, zooming as deep as you like
-Exec=mandelbrotSet %f
-Icon=mandelbrotSet
+Exec=Mandelscape %f
+Icon=Mandelscape
 Categories=Graphics;Education;
 Terminal=false

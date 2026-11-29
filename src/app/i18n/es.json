@@ -168,6 +168,8 @@
   {"en": "Where the trap sits, up and down. Changing it renders the view again.", "es": "Dónde está la trampa, en vertical. Al cambiarlo, la vista se vuelve a dibujar."},
   {"en": "Wraps the picture onto a ball this big (a share of the picture's height). 0 keeps it flat.", "es": "Envuelve la imagen en una bola de este tamaño (fracción de la altura de la imagen). 0 la deja plana."},
 
+  {"en": "%1 is the new name of %2. Settings are still not kept.", "es": "%1 es el nuevo nombre de %2. La configuración sigue sin guardarse."},
+  {"en": "%1 is the new name of %2: its settings, Gallery and places are kept in %3.", "es": "%1 es el nuevo nombre de %2: su configuración, su Galería y sus lugares se conservan en %3."},
   {"en": "App Data Folder", "es": "Carpeta de datos de la app"},
   {"en": "App data folder is now %1.", "es": "La carpeta de datos de la app ahora es %1."},
   {"en": "App data will no longer be kept after you close the app.", "es": "Los datos de la app ya no se guardarán al cerrarla."},
