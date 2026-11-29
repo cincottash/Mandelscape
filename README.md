@@ -12,48 +12,18 @@ Explore the Mandelbrot and Julia sets on your graphics card, zooming as deep as 
   one file, nothing to install. In English and Spanish.
 </p>
 
-### 18 famous fractals, one click each
+**18 famous fractals, one click each,** in the Gallery:
 
 ![The Gallery: the Nebulabrot, the Buddhabrot, the Mandelbrot set, Seahorse and Elephant Valley, the Burning Ship, the Tricorn, Julia sets, Pickover stalks, a Julia sphere and more](docs/gallery.png)
 
-### Deeper than you can imagine
-
-The same spot from the whole set down to a zoom of 10¹⁰⁰⁰, every picture sharp. On a recent graphics card even the
-deepest one takes a quarter of a second.
+**Deeper than you can imagine:** one spot from the whole set down to a zoom of 10¹⁰⁰⁰, every picture sharp.
 
 ![One spot at zooms of 1, 10¹², 10⁵⁰, 10²⁰⁰, 10⁵⁰⁰ and 10¹⁰⁰⁰](docs/deep.png)
 
-### Press Randomize
-
-A new fractal, spot and colors with every press.
-
-![Eight presses of Randomize](docs/random.png)
-
-### Every kind of fractal
-
-![The Burning Ship, the Tricorn, Julia sets, the Nebulabrot and the Buddhabrot](docs/fractals.png)
-
-### Ten looks, and every setting a slider
-
-![Every look at the same place](docs/looks.png)
-
-![Orbit traps, a ball with bloom, and the palette editor](docs/effects.png)
-
-### Autopilot: an endless dive
-
-![Eight moments of one autopilot flight](docs/autopilot.png)
-
-### Zoom movies and seamless loops
-
-The loop at the top is a movie Mandelscape made: the last frame leads straight back into the first.
-
-![The frames of a seamless loop: the end leads back into the start](docs/loop.png)
-
-### The window, in English and Spanish
+Ten ready-made looks with every setting a slider, Randomize for a new fractal at every press, an autopilot that
+dives forever, and zoom movies like the loop above.
 
 ![The main window](docs/window.png)
-
-![The main window in Spanish](docs/window-es.png)
 
 ---
 
