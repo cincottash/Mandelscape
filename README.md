@@ -1,13 +1,61 @@
 # Mandelscape
 
 Explore the Mandelbrot and Julia sets on your graphics card, zooming as deep as you like: past 10⁻³⁰⁰,
-10⁻¹⁰⁰⁰ and beyond, in real time. Color them dozens of ways, let the autopilot dive forever, and record zoom
-movies, including seamless loops that repeat endlessly.
+10⁻¹⁰⁰⁰ and beyond, in real time.
 
-*Mandelscape was called mandelbrotSet up to v0.0.6. The first start under the new name keeps your settings,
-Gallery and places, and location files open in every version.*
+<p align="center">
+  <img src="docs/loop.webp" width="640" alt="A seamless loop made with Mandelscape: a dive from the whole Mandelbrot set into a tiny copy of itself, repeating forever">
+</p>
+
+<p align="center">
+  <b><a href="https://github.com/cincottash/Mandelscape/releases/latest">Download Mandelscape for Windows</a></b>:
+  one file, nothing to install. In English and Spanish.
+</p>
+
+### 18 famous fractals, one click each
+
+![The Gallery: the Nebulabrot, the Buddhabrot, the Mandelbrot set, Seahorse and Elephant Valley, the Burning Ship, the Tricorn, Julia sets, Pickover stalks, a Julia sphere and more](docs/gallery.png)
+
+### Deeper than you can imagine
+
+The same spot from the whole set down to a zoom of 10¹⁰⁰⁰, every picture sharp. On a recent graphics card even the
+deepest one takes a quarter of a second.
+
+![One spot at zooms of 1, 10¹², 10⁵⁰, 10²⁰⁰, 10⁵⁰⁰ and 10¹⁰⁰⁰](docs/deep.png)
+
+### Press Randomize
+
+A new fractal, spot and colors with every press.
+
+![Eight presses of Randomize](docs/random.png)
+
+### Every kind of fractal
+
+![The Burning Ship, the Tricorn, Julia sets, the Nebulabrot and the Buddhabrot](docs/fractals.png)
+
+### Ten looks, and every setting a slider
+
+![Every look at the same place](docs/looks.png)
+
+![Orbit traps, a ball with bloom, and the palette editor](docs/effects.png)
+
+### Autopilot: an endless dive
+
+![Eight moments of one autopilot flight](docs/autopilot.png)
+
+### Zoom movies and seamless loops
+
+The loop at the top is a movie Mandelscape made: the last frame leads straight back into the first.
+
+![The frames of a seamless loop: the end leads back into the start](docs/loop.png)
+
+### The window, in English and Spanish
 
 ![The main window](docs/window.png)
+
+![The main window in Spanish](docs/window-es.png)
+
+---
 
 ## Download
 
@@ -15,6 +63,9 @@ Get `Mandelscape.exe` (Windows) from the [Releases](https://github.com/cincottas
 It is one file: nothing to install. It needs a graphics card with OpenGL 4.3 (any card from about 2012 on).
 A Linux AppImage is built too and is **experimental**: it hasn't been run on a real Linux desktop yet, and MP4
 movies are Windows only there (WebP, GIF and PNG frames work).
+
+Mandelscape was called mandelbrotSet up to v0.0.6. The first start under the new name keeps your settings,
+Gallery and places, and location files open in every version.
 
 ## First run
 
@@ -50,7 +101,8 @@ Tricorn), dives to a random spot with visible detail and colors it at random. **
 and changes only the colors and effects: the style, palette, lighting, edges and inside, and sometimes bloom, a
 vignette, film grain or a sphere. Keep pressing either for new ones; Undo and Back return to earlier ones.
 
-![Twenty-four presses of Randomize](docs/random.png)
+The status line shows the center, the zoom, the iteration limit and how long the picture took. Back and Forward
+step through the views you visited.
 
 ## Fractals
 
@@ -60,17 +112,11 @@ few seconds, as the three-color **Nebulabrot** or through a palette. **Formula**
 **Burning Ship** or the **Tricorn**; Power raises the exponent. The classic formula at power 2 zooms without limit;
 the others go to about 10⁻²⁴.
 
-![The Burning Ship, the Tricorn, Julia sets and the Nebulabrot](docs/fractals.png)
-
-The status line shows the center, the zoom, the iteration limit and how long the picture took. Back and Forward
-step through the views you visited.
-
 ## Gallery and Places
 
 The **Gallery** (also Explore > Gallery) holds whole pictures: a spot together with its own colors and effects.
-It comes with 18 famous fractals: the Nebulabrot and the Buddhabrot, Seahorse and Elephant Valley, the Burning
-Ship, the Tricorn, the Douady Rabbit and other Julia sets, Pickover stalks, a Julia sphere and more. **Save to
-Gallery…** (Ctrl+G) keeps the picture on screen there, first in the list; right-click it to rename or remove it.
+It comes with the 18 famous fractals above. **Save to Gallery…** (Ctrl+G) keeps the picture on screen there, first
+in the list; right-click it to rename or remove it.
 
 **Places** holds just spots to explore: opening one keeps the colors you're using. Add… saves the spot on screen.
 
@@ -84,13 +130,9 @@ color or gradient, and effects (hue, saturation, brightness, contrast, gamma, vi
 to put back all of that card's settings, or use **Edit > Reset Colors to Defaults**. Every change can be undone.
 Colors change instantly: only the fractal's shape takes rendering.
 
-![Every look at the same place](docs/looks.png)
-
 **Edit…** beside the palette (or Edit > Edit Palette…) opens the palette editor: drag the color stops along the
 gradient, double-click to add one, Delete to remove it. The picture follows every change. Your palettes are kept
 with your settings, and a saved location carries its palette along.
-
-![Orbit traps, a ball with bloom, and the palette editor](docs/effects.png)
 
 ## Autopilot
 
@@ -98,11 +140,9 @@ with your settings, and a saved location carries its palette along.
 of empty views. Drag to steer it. **❚❚ Pause** (or Space) holds it where it is; **■ Stop** or Escape ends it.
 In the Buddhabrot, which takes seconds per picture, it flies through the Mandelbrot set from the same spot.
 
-![Twelve moments of one autopilot flight](docs/autopilot.png)
-
 ## Zoom movies and seamless loops
 
-<img align="right" width="380" src="docs/record.png">
+<img align="right" width="380" src="docs/record.png" alt="The Record Zoom window">
 
 **Record Zoom…** renders a dive from the whole set into the current view:
 
@@ -112,15 +152,13 @@ In the Buddhabrot, which takes seconds per picture, it flies through the Mandelb
 3. Click **Record…** and choose where to save it. A progress bar shows the time left.
 
 Frame rate, anti-aliasing and Full Quality wait under **More Options**, ready as they are. Sizes go up to 4K (8K
-and more as PNG frames). **Seamless Loop** finds a mini Mandelbrot inside the
-view and zooms along the exact path into it. The mini copy looks like the whole set, the colors are matched at
-both ends and the wrap is blended, so the movie repeats forever. Movies are made from keyframes (two per halving
-of the view, each a little larger and finer than a frame), so they render several times faster than frame by frame.
-**Full Quality** computes every frame on its own instead, for the sharpest finest detail.
+and more as PNG frames). **Seamless Loop** finds a mini Mandelbrot inside the view and zooms along the exact path
+into it. The mini copy looks like the whole set, the colors are matched at both ends and the wrap is blended, so
+the movie repeats forever. Movies are made from keyframes (two per halving of the view, each a little larger and
+finer than a frame), so they render several times faster than frame by frame. **Full Quality** computes every
+frame on its own instead, for the sharpest finest detail.
 
 <br clear="right">
-
-![A seamless loop: the last frame leads back into the first](docs/loop.png)
 
 ## Pictures
 
