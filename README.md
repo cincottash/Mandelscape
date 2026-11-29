@@ -12,16 +12,8 @@ Explore the Mandelbrot and Julia sets on your graphics card, zooming as deep as 
   one file, nothing to install. In English and Spanish.
 </p>
 
-**18 famous fractals, one click each,** in the Gallery:
-
-![The Gallery: the Nebulabrot, the Buddhabrot, the Mandelbrot set, Seahorse and Elephant Valley, the Burning Ship, the Tricorn, Julia sets, Pickover stalks, a Julia sphere and more](docs/gallery.png)
-
-**Deeper than you can imagine:** one spot from the whole set down to a zoom of 10¹⁰⁰⁰, every picture sharp.
-
-![One spot at zooms of 1, 10¹², 10⁵⁰, 10²⁰⁰, 10⁵⁰⁰ and 10¹⁰⁰⁰](docs/deep.png)
-
-Ten ready-made looks with every setting a slider, Randomize for a new fractal at every press, an autopilot that
-dives forever, and zoom movies like the loop above.
+18 famous fractals one click away, zooms to 10¹⁰⁰⁰ and beyond, ten ready-made looks with every setting a slider,
+Randomize for a new fractal at every press, an autopilot that dives forever, and zoom movies like the loop above.
 
 ![The main window](docs/window.png)
 
@@ -85,7 +77,8 @@ the others go to about 10⁻²⁴.
 ## Gallery and Places
 
 The **Gallery** (also Explore > Gallery) holds whole pictures: a spot together with its own colors and effects.
-It comes with the 18 famous fractals above. **Save to Gallery…** (Ctrl+G) keeps the picture on screen there, first
+It comes with 18 famous fractals: the Nebulabrot and the Buddhabrot, Seahorse and Elephant Valley, the Burning
+Ship, the Tricorn, the Douady Rabbit and other Julia sets, Pickover stalks, a Julia sphere and more. **Save to Gallery…** (Ctrl+G) keeps the picture on screen there, first
 in the list; right-click it to rename or remove it.
 
 **Places** holds just spots to explore: opening one keeps the colors you're using. Add… saves the spot on screen.
