@@ -18,6 +18,10 @@ void fields(Settings& s, F&& f)
     f("theme", s.theme);
     f("folded_cards", s.foldedCards);
     f("cards_both_sides", s.cardsBothSides);
+    f("cards_left", s.cardsLeft);
+    f("cards_right", s.cardsRight);
+    f("cards_one_column", s.cardsOneColumn);
+    f("lock_cards", s.lockCards);
     f("always_on_top", s.alwaysOnTop);
     f("window_opacity", s.windowOpacity);
     f("julia_preview", s.juliaPreview);
@@ -85,6 +89,10 @@ void Settings::resetView()
     theme = d.theme;
     foldedCards = d.foldedCards;
     cardsBothSides = d.cardsBothSides;
+    cardsLeft.clear();
+    cardsRight.clear();
+    cardsOneColumn.clear();
+    lockCards = d.lockCards;
     alwaysOnTop = d.alwaysOnTop;
     windowOpacity = d.windowOpacity;
     juliaPreview = d.juliaPreview;

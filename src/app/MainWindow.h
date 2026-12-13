@@ -17,6 +17,7 @@
 #include <QPointer>
 #include <QTimer>
 
+class CardMover;
 class FractalView;
 class SliderRow;
 class ColorButton;
@@ -104,6 +105,10 @@ public:
     // The cards in two columns (left and right of the picture) or all on the left.
     void setCardsBothSides(bool on);
     bool cardOnRight(const QString& name) const;
+    // The cards can be dragged to another place (CardMover): the shown cards of a column, top to bottom.
+    CardMover* cardMover() const { return m_cardMover; }
+    QStringList cardsInColumn(bool right) const;
+    QFrame* cardFrame(const QString& name) const { return m_cards.value(name).frame; }
     // File > Settings > Language: kept at once; offers to restart in it (the window closes, main() starts the app again).
     void chooseLanguage(const QString& code);
     struct Restart { QString program; QStringList args; };
@@ -188,6 +193,7 @@ private:
     void saveToGallery();
     void rebuildGalleryMenu();
     void arrangeCards();
+    void cardsMoved();                  // a card was dragged elsewhere: its column's order is kept in the settings
 
     Settings& m_s;
     bool m_interactive;
@@ -260,6 +266,8 @@ private:
     QList<core::Location> m_gallery;    // the user's (builtIn false) first, then the famous ones
     QMenu* m_galleryMenu = nullptr;
     QAction* m_bothSidesAct = nullptr;
+    QAction* m_lockCardsAct = nullptr;
+    CardMover* m_cardMover = nullptr;
     // ACTIVITY
     QPlainTextEdit* m_log = nullptr;
     // Bottom bar
