@@ -70,6 +70,11 @@ target_link_libraries(engine PUBLIC Qt6::Gui Qt6::OpenGL ${MPFR_LIBRARY} ${GMP_L
 target_compile_definitions(engine PUBLIC
     APP_NAME="${APP_NAME}" APP_TITLE="${APP_TITLE}" APP_ORG="${APP_ORG}" APP_VERSION="${APP_VERSION}"
     APP_OLD_NAME="${APP_OLD_NAME}")
+if(STATIC_BUILD AND MINGW)
+    # MSYS2's gmp.h and mpfr.h declare every function as imported from a DLL unless told that the static
+    # libraries are linked. Without this the link fails with "undefined reference to __imp_mpfr_...".
+    target_compile_definitions(engine PUBLIC GMP_STATICLIB MPFR_STATICLIB)
+endif()
 qt_add_resources(engine shaders PREFIX "/shaders" BASE src/render/shaders FILES
     src/render/shaders/iterate.comp src/render/shaders/colorize.frag src/render/shaders/display.frag
     src/render/shaders/fullscreen.vert src/render/shaders/boxes.comp src/render/shaders/bloom.frag
