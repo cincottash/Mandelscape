@@ -252,6 +252,25 @@ void FractalView::advance(double dt)
     if (changed) markChanged();
 }
 
+core::View FractalView::aimView() const
+{
+    core::View a = m_view;
+    auto zoom = [&](double u, double v, double logFactor) {
+        const double factor = std::exp(logFactor);
+        if (factor > 1.0 && m_core && a.scale * core::FloatExp(1.0 / factor) < m_core->minimumScale()) return;
+        a.zoomAt(u, v, factor);
+    };
+    if (std::fabs(m_zoomPending) > 1e-4) zoom(m_zoomAnchor.x(), m_zoomAnchor.y(), m_zoomPending);
+    if (m_panPending != QPointF()) a.pan(m_panPending.x(), m_panPending.y());
+    if (std::fabs(m_rotatePending) > 1e-5) a.rotateAt(0, 0, m_rotatePending);
+    if (m_autopilot && !m_paused && m_autoLastRate != 0.0 && m_core) {
+        // The autopilot never arrives: aim as far ahead as a picture takes, so each is ready as the view reaches it.
+        const double ahead = std::clamp(m_core->status().lastPassMs * 1.3 / 1000.0, 0.05, 0.4);
+        zoom(0, 0, m_autoLastRate * ahead);
+    }
+    return a;
+}
+
 void FractalView::paintGL()
 {
     const qint64 now = m_clock.nsecsElapsed();
@@ -272,15 +291,27 @@ void FractalView::paintGL()
         || std::fabs(m_rotatePending) > 1e-5;
     const bool moving = m_dragging || m_rotating || animating || (now - m_lastChangeNs) < 150'000'000;
     if (!m_paused) m_animTime += dt;
-    // At the end of a pan the picture sits a fraction of a pixel off: the view moves onto it (invisibly), so it shows
-    // pixel for pixel, sharp, instead of being computed again.
+    // At the end of a pan or an animated zoom the picture sits a fraction of a pixel off: the view moves onto it
+    // (invisibly), so it shows pixel for pixel, sharp, instead of being computed again.
     if (!moving) m_core->snapToPicture(&m_view);
-    m_core->setView(m_view);
+    // The picture is computed for where the motion is heading, not for where the view is this instant: it is ready
+    // when the view gets there, and nothing is computed for views that are only passed through.
+    m_core->setView(moving ? aimView() : m_view);
     m_core->setOutputSize(W, H);
     m_core->setTime(m_animTime);
     const bool more = m_core->step(moving ? 8.0 : 22.0, moving);
     f->glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
-    m_gpu.display(m_core->picture(), m_view, W, H, kBackground);
+    // The two newest pictures, each moved, zoomed and turned onto the view; the one that shows it best on top.
+    const render::ColorTarget& top = m_core->picture();
+    const render::ColorTarget& under = m_core->under();
+    const double blurUnder = (top.valid && !top.fixed && under.valid) ? m_core->blurOf(under, &m_view) : 1e9;
+    if (blurUnder < 1e8) {
+        const bool underBetter = blurUnder < m_core->blurOf(top, &m_view);
+        m_gpu.display(underBetter ? top : under, m_view, W, H, kBackground);
+        m_gpu.display(underBetter ? under : top, m_view, W, H, kBackground, true);
+    } else {
+        m_gpu.display(top, m_view, W, H, kBackground);
+    }
 
     ++m_framesCounted;
     if (now - m_fpsWindowStart > 500'000'000) {
@@ -309,6 +340,20 @@ bool FractalView::renderUntilIdle(int timeoutMs)
     doneCurrent();
     update();
     return !more;
+}
+
+double FractalView::frameForTests()
+{
+    if (!m_tried) grabFramebuffer();
+    if (!m_ok) return 0;
+    makeCurrent();
+    QElapsedTimer t;
+    t.start();
+    paintGL();
+    context()->functions()->glFinish();
+    const double ms = double(t.nsecsElapsed()) / 1e6;
+    doneCurrent();
+    return ms;
 }
 
 bool FractalView::beginMovie(const core::View& deepest, int w, int h)
@@ -690,6 +735,7 @@ void FractalView::autopilotAdvance(double dt, qint64 now)
         m_autoBackOut -= dt;
         if (m_view.scale > core::FloatExp(2.0)) rate = 0;
     }
+    m_autoLastRate = rate;
     const double factor = std::exp(rate * dt);
     if (factor > 1.0 && m_view.scale * core::FloatExp(1.0 / factor) < m_core->minimumScale()) {
         setAutopilot(false);

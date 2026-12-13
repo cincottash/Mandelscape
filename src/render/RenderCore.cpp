@@ -17,6 +17,10 @@ namespace {
 
 constexpr double kWideBelowLog2 = -80.0;   // scales below 2^-80 need the extended-range shader
 constexpr double kShiftLagMs = 100.0;      // while moving, uncovered edges that take longer get a preview instead
+constexpr double kSoftest = 3.0;           // a screen more blurred than this gets a quick picture at once
+constexpr double kMovingFrameMs = 160.0;   // while the view moves, a new picture about six times a second...
+constexpr double kMovingLongMs = 400.0;    // ...or a full-resolution one this late, when nothing less is sharper
+constexpr double kRestDirectMs = 400.0;    // at rest, straight to the anti-aliased picture when it takes no longer
 
 bool sameView(const core::View& a, const core::View& b)
 {
@@ -24,15 +28,57 @@ bool sameView(const core::View& a, const core::View& b)
         && mpfr_equal_p(a.cx.raw(), b.cx.raw()) && mpfr_equal_p(a.cy.raw(), b.cy.raw());
 }
 
-// Everything but the place: the same numbers come out for the same point of the plane.
+// The same fractal and the same things gathered per pixel (whatever the view and the iteration limit).
+bool sameFormula(const PassParams& a, const PassParams& b)
+{
+    return a.escapeRadius == b.escapeRadius && a.julia == b.julia && a.power == b.power && a.formula == b.formula
+        && a.stripes == b.stripes && a.stripeDensity == b.stripeDensity && a.trap == b.trap && a.trapX == b.trapX
+        && a.trapY == b.trapY && a.trapSize == b.trapSize;
+}
+
+// Everything but the view: the same numbers come out for the same point of the plane.
+bool sameWork(const PassParams& a, const PassParams& b)
+{
+    return sameFormula(a, b) && a.maxIterations == b.maxIterations && a.wideRange == b.wideRange && a.boxing == b.boxing
+        && a.shallowCheck == b.shallowCheck;
+}
+
+// Everything but the place.
 bool sameButPlace(const PassParams& a, const PassParams& b)
 {
     return a.view.scale.m == b.view.scale.m && a.view.scale.e == b.view.scale.e && a.view.angle == b.view.angle
-        && a.maxIterations == b.maxIterations && a.escapeRadius == b.escapeRadius
-        && a.julia == b.julia && a.power == b.power && a.formula == b.formula && a.stripes == b.stripes
-        && a.stripeDensity == b.stripeDensity && a.trap == b.trap && a.trapX == b.trapX && a.trapY == b.trapY
-        && a.trapSize == b.trapSize
-        && a.wideRange == b.wideRange && a.boxing == b.boxing && a.shallowCheck == b.shallowCheck;
+        && sameWork(a, b);
+}
+
+// Where view b's middle lies in view a, in a's units (u to the right, v up, 1 = half the height).
+void middleIn(const core::View& a, const core::View& b, double* u, double* v)
+{
+    const std::complex<double> t = (b.centerOffsetFrom(a.cx, a.cy) * (core::FloatExp(1.0) / a.scale)).toComplex();
+    const double ca = std::cos(-a.angle), sa = std::sin(-a.angle);
+    *u = t.real() * ca - t.imag() * sa;
+    *v = t.real() * sa + t.imag() * ca;
+}
+
+// The same view but for the last bits: nowhere on a picture `heightPx` high do the two differ by half a pixel.
+bool nearlySame(const core::View& a, const core::View& b, int heightPx)
+{
+    const double r = (a.scale / b.scale).toDouble();
+    if (!(std::fabs(r - 1.0) < 1e-5) || std::fabs(a.angle - b.angle) > 1e-6) return false;
+    double u = 0, v = 0;
+    middleIn(a, b, &u, &v);
+    const double hh = std::max(heightPx, 1) / 2.0;
+    return std::fabs(u) * hh < 0.5 && std::fabs(v) * hh < 0.5;
+}
+
+// A pass aimed at view p is still worth finishing while the view is at v: its picture, moved onto v, shows most of
+// it and not too blurred.
+bool headsFor(const core::View& p, const core::View& v)
+{
+    const double r = (p.scale / v.scale).toDouble();   // over 1: its picture will be magnified
+    if (!(r > 0.6 && r < 2.0) || std::fabs(p.angle - v.angle) > 0.4) return false;
+    double x = 0, y = 0;
+    middleIn(p, v, &x, &y);
+    return std::fabs(x) < 0.9 && std::fabs(y) < 0.6;
 }
 
 bool samePassContent(const PassParams& a, const PassParams& b)
@@ -66,6 +112,7 @@ RenderCore::~RenderCore()
     m_gpu.freeFrame(m_frames[0]);
     m_gpu.freeFrame(m_frames[1]);
     m_gpu.freeTarget(m_picture);
+    m_gpu.freeTarget(m_under);
 }
 
 void RenderCore::setFractal(const core::FractalParams& f)
@@ -80,6 +127,7 @@ void RenderCore::setFractal(const core::FractalParams& f)
         m_autoIter = 0;
         m_glitchRetries = 0;
         m_reuseFromRefId = m_nextRefId;   // the old pictures show another fractal (a Julia seed isn't in the pass)
+        m_stale = true;
     }
     if (formula || iters) m_dirty = true;
 }
@@ -339,7 +387,15 @@ void RenderCore::afterFullPass(const RawFrame& f)
     m_lastFullW = f.outW;
     m_lastFullH = f.outH;
     m_lastGlitches = s.glitches;
-    if (pixels > 0 && f.gpuMs > 0) m_msPerPixelFull = f.gpuMs / double(pixels);
+    if (pixels > 0 && f.gpuMs > 0) {
+        // The lowest of the last three: another program taking the processors or the card makes one picture look
+        // far costlier than it is, and the next ones would then be made needlessly coarse.
+        m_recentCost[m_recentCostAt++ % 3] = f.gpuMs / double(pixels);
+        double lowest = -1;
+        for (double c : m_recentCost)
+            if (c > 0 && (lowest < 0 || c < lowest)) lowest = c;
+        m_msPerPixelFull = lowest;
+    }
     const int maxIt = f.maxIterations;
     if (m_fractal.autoIterations) {
         // Many pixels escaping late: the limit cuts off detail, so raise it and render again.
@@ -432,11 +488,9 @@ bool RenderCore::shiftStep(const RawFrame& front, const PassParams& want, int dx
         m_front = m_back;
         RawFrame& f = m_frames[m_front];
         afterShiftedPass(f);
-        m_gpu.colorize(f, m_colors, m_time, m_picture);
-        m_colorsDirty = false;
+        showFrame(f);
     } else if (m_colorsDirty || m_colors.cycleSpeed != 0.0) {
-        m_gpu.colorize(front, m_colors, m_time, m_picture);
-        m_colorsDirty = false;
+        recolor(front);
     }
     return true;
 }
@@ -445,8 +499,9 @@ bool RenderCore::snapToPicture(core::View* v) const
 {
     const RawFrame* f = frontFrame();
     if (!f || m_passActive || m_fractal.buddhabrot() || sameView(*v, f->view)) return false;
-    int dx = 1, dy = 1;
-    if (!shiftFor(*f, passParams(*v, f->outW, f->outH, f->ss, maxIterationsFor(*v)), &dx, &dy) || dx != 0 || dy != 0)
+    if (f->refId < m_reuseFromRefId || f->outW != std::max(1, m_w / f->divisor) || f->outH != std::max(1, m_h / f->divisor))
+        return false;
+    if (!sameWork(f->pass, passParams(*v, f->outW, f->outH, f->ss, maxIterationsFor(*v))) || !nearlySame(f->view, *v, m_h))
         return false;
     *v = f->view;
     return true;
@@ -509,7 +564,11 @@ bool RenderCore::buddhaStep(double budgetMs)
     if (m_colorsDirty) {
         m_gpu.buddhaColorize(p, m_colors, m_picture);
         m_picture.view = m_view;
+        m_picture.divisor = 1;
+        m_picture.mips = false;
+        m_under.valid = false;
         m_colorsDirty = false;
+        m_stale = false;
     }
     m_passActive = m_buddhaSamples < buddhaTarget(p.w, p.h);
     m_dirty = false;
@@ -571,27 +630,36 @@ bool RenderCore::step(double budgetMs, bool moving)
         m_colorsDirty = true;
     }
 
-    // Which resolution to compute next.
-    auto previewDivisor = [&]() {
-        const double perPx = m_msPerPixelFull > 0 ? m_msPerPixelFull : 2e-5;
-        const double allowed = std::max(1.0, budgetMs * 0.7 / perPx);
+    // How long a whole picture takes at 1/d of the resolution, and the sharpest one that fits a time.
+    const double perPx = m_msPerPixelFull > 0 ? m_msPerPixelFull : 2e-5;
+    auto estMs = [&](int d, int ss) {
+        return double(std::max(1, m_w / d)) * double(std::max(1, m_h / d)) * double(ss * ss) * perPx;
+    };
+    auto divisorWithin = [&](double ms) {
         for (int d : {1, 2, 3, 4, 6, 8, 12, 16, 24})
-            if (double(m_w / d) * double(m_h / d) <= allowed) return d;
+            if (estMs(d, 1) <= ms) return d;
         return 32;
     };
     const RawFrame* front = m_front >= 0 ? &m_frames[m_front] : nullptr;
     bool frontCurrent = front && front->complete && front->refId == m_ref.id && front->maxIterations == maxIt
         && front->outW == std::max(1, m_w / front->divisor) && front->outH == std::max(1, m_h / front->divisor)
         && samePassContent(passParams(m_view, front->outW, front->outH, 1, maxIt), front->pass);
+    // The same picture but for the last bits of the numbers (the end of an animated zoom lands a hair beside the view
+    // it was aimed at): FractalView moves the view onto the picture at rest.
+    if (!frontCurrent && front && front->complete && front->refId >= m_reuseFromRefId
+        && front->outW == std::max(1, m_w / front->divisor) && front->outH == std::max(1, m_h / front->divisor)
+        && sameWork(front->pass, passParams(m_view, front->outW, front->outH, front->ss, maxIt))
+        && nearlySame(front->view, m_view, m_h))
+        frontCurrent = true;
 
     // Panning: the view is the sharp picture's moved, so its pixels are kept and only the edges that come into view
-    // are computed, at full resolution, instead of the whole view again (blurred while it moves).
+    // are computed, at full resolution, instead of the whole view again.
     if (!frontCurrent && front) {
         const PassParams want = passParams(m_view, front->outW, front->outH, front->ss, maxIt);
         int dx = 0, dy = 0;
         if (shiftFor(*front, want, &dx, &dy)) {
             if (dx == 0 && dy == 0) {
-                frontCurrent = true;   // less than half a pixel away (FractalView snaps the view onto it at rest)
+                frontCurrent = true;   // less than half a pixel away
             } else if (shiftStep(*front, want, dx, dy, budgetMs, moving, timer)) {
                 m_dirty = false;
                 return true;
@@ -600,19 +668,51 @@ bool RenderCore::step(double budgetMs, bool moving)
     }
     if (m_activeShift) m_passActive = m_activeShift = false;   // a shift no longer wanted
     const int frontDiv = frontCurrent ? front->divisor : 0;
-    int wantDiv = 0, wantSS = 0;
+
+    // What to compute next. The pictures on the screen follow the view by themselves (moved, zoomed, turned), so
+    // while the view moves the screen is never replaced by something blurrier than it shows already: the next
+    // picture is the sharpest one that still arrives in time, and it stays in work while the view moves on.
+    const int quick = divisorWithin(budgetMs * 0.7);   // done within this screen refresh
+    const double shown = frontCurrent ? double(frontDiv) : std::min(blurOf(m_picture), blurOf(m_under));
+    int wantDiv = 0, wantSS = 1;
+    bool cover = false;
     if (moving) {
-        wantDiv = previewDivisor();
-        wantSS = 1;
-        if (frontCurrent && frontDiv <= wantDiv) wantDiv = 0;   // already as sharp as a preview gets
+        if (!(frontCurrent && frontDiv == 1)) {
+            if (shown > kSoftest && quick * 1.5 <= shown) {
+                wantDiv = quick;   // nothing decent on the screen (a jump): something at once
+            } else {
+                const int steady = divisorWithin(kMovingFrameMs);
+                if (steady == 1) {
+                    wantDiv = 1;
+                    if (estMs(1, m_ss) <= kMovingFrameMs) wantSS = m_ss;   // anti-aliased already while moving
+                } else if (steady * 1.25 <= shown) {
+                    wantDiv = steady;
+                } else if (shown > 1.02 && estMs(1, 1) <= kMovingLongMs) {
+                    wantDiv = 1;
+                }
+                // (else: nothing that arrives in time would look better than what is shown)
+                // Zooming out or turning uncovers the rim: a quick picture under the sharp middle until the
+                // real one is there.
+                if (!frontCurrent && !coversView(m_picture) && !coversView(m_under)) {
+                    if (wantDiv == 0) {
+                        wantDiv = steady;
+                    } else if (!m_coverDone && quick > wantDiv && estMs(wantDiv, wantSS) > 40.0) {
+                        wantDiv = quick;
+                        wantSS = 1;
+                        cover = true;
+                    }
+                }
+            }
+        }
     } else if (!frontCurrent) {
-        // Nothing for this view yet: a quick preview first when the full picture takes a while.
-        const int d = previewDivisor();
-        wantDiv = (d >= 3) ? d : 1;
-        wantSS = 1;
+        if (shown > kSoftest && quick >= 3) {
+            wantDiv = quick;   // nothing decent yet and the full picture takes a while: a quick one first
+        } else {
+            wantDiv = 1;
+            if (shown <= 1.25 && estMs(1, m_ss) <= kRestDirectMs) wantSS = m_ss;   // straight to the final picture
+        }
     } else if (frontDiv > 1) {
         wantDiv = 1;
-        wantSS = 1;
     } else if (front->ss < m_ss) {
         wantDiv = 1;
         wantSS = m_ss;
@@ -621,11 +721,21 @@ bool RenderCore::step(double budgetMs, bool moving)
     bool more = m_jobRunning || m_colors.cycleSpeed != 0.0;
     if (wantDiv > 0) {
         const int ow = std::max(1, m_w / wantDiv), oh = std::max(1, m_h / wantDiv);
-        PassParams p = passParams(m_view, ow, oh, wantSS, maxIt);
-        const bool same = m_passActive && samePassContent(p, m_activePass) && m_activeDivisor == wantDiv
-            && m_activeSS == wantSS && m_activePass.outW == ow && m_activePass.outH == oh
-            && m_frames[m_back].refId == m_ref.id;
-        if (!same) {
+        const PassParams p = passParams(m_view, ow, oh, wantSS, maxIt);
+        // The pass in progress goes on when it is for this view (at least as fine as wanted), or, while the view
+        // moves, when it was aimed near where the view is now: its picture is shown moved onto the view, and
+        // starting over at every move would never finish one.
+        bool keep = false;
+        if (m_passActive && m_frames[m_back].refId == m_ref.id) {
+            const bool sameSize = m_activeDivisor == wantDiv && m_activeSS == wantSS;
+            if (samePassContent(p, m_activePass))
+                keep = sameSize || m_activeDivisor < wantDiv || (m_activeDivisor == 1 && wantDiv == 1);
+            else if (!moving)
+                keep = m_activeDivisor == 1 && wantDiv == 1 && sameWork(p, m_activePass) && nearlySame(m_activePass.view, m_view, m_h);
+            else
+                keep = sameFormula(p, m_activePass) && headsFor(m_activePass.view, m_view);
+        }
+        if (!keep) {
             m_back = (m_front == 0) ? 1 : 0;
             m_gpu.startPass(m_frames[m_back], p);
             m_frames[m_back].refId = m_ref.id;
@@ -634,30 +744,81 @@ bool RenderCore::step(double budgetMs, bool moving)
             m_activePass = p;
             m_activeDivisor = wantDiv;
             m_activeSS = wantSS;
+            m_activeCover = cover;
         }
         const double left = std::max(2.0, budgetMs - double(timer.nsecsElapsed()) / 1e6);
         if (m_gpu.continuePass(m_frames[m_back], left)) {
             m_passActive = false;
             m_front = m_back;
             RawFrame& f = m_frames[m_front];
-            if (wantDiv > 1 && f.gpuMs > 0) {
+            if (f.divisor > 1 && f.gpuMs > 0) {
                 // Previews also teach the cost per pixel (scaled: a preview pixel covers several full ones).
-                const double perPx = f.gpuMs / (double(f.rawW) * double(f.rawH));
-                if (m_msPerPixelFull < 0) m_msPerPixelFull = perPx;
-                else m_msPerPixelFull = 0.7 * m_msPerPixelFull + 0.3 * perPx;
+                const double cost = f.gpuMs / (double(f.rawW) * double(f.rawH));
+                if (m_msPerPixelFull < 0) m_msPerPixelFull = cost;
+                else m_msPerPixelFull = 0.7 * m_msPerPixelFull + 0.3 * cost;
             }
-            if (f.shifted) afterShiftedPass(f);
-            else if (wantDiv == 1 && wantSS == 1) afterFullPass(f);
-            m_gpu.colorize(f, m_colors, m_time, m_picture);
-            m_colorsDirty = false;
+            if (f.divisor == 1) afterFullPass(f);
+            m_coverDone = m_activeCover;
+            m_activeCover = false;
+            showFrame(f);
+        } else if ((m_colorsDirty || m_colors.cycleSpeed != 0.0) && front && front->complete) {
+            recolor(*front);   // the colors don't wait for a long pass
         }
         more = true;
-    } else if ((m_colorsDirty || m_colors.cycleSpeed != 0.0) && front && front->complete) {
-        m_gpu.colorize(*front, m_colors, m_time, m_picture);
-        m_colorsDirty = false;
+    } else {
+        m_passActive = false;
+        if ((m_colorsDirty || m_colors.cycleSpeed != 0.0) && front && front->complete) recolor(*front);
     }
     m_dirty = false;
     return more || m_passActive;
+}
+
+void RenderCore::showFrame(const RawFrame& f)
+{
+    // The picture before stays underneath: where the new one doesn't reach (it was aimed ahead of a zoom, or the
+    // view turned), the old one still shows. Old colors are no use there.
+    std::swap(m_picture, m_under);
+    if (m_colorsDirty || m_colors.cycleSpeed != 0.0 || m_stale) m_under.valid = false;
+    m_gpu.colorize(f, m_colors, m_time, m_picture);
+    m_colorsDirty = false;
+    m_stale = false;
+}
+
+void RenderCore::recolor(const RawFrame& f)
+{
+    m_gpu.colorize(f, m_colors, m_time, m_picture);
+    m_under.valid = false;
+    m_colorsDirty = false;
+}
+
+double RenderCore::blurOf(const ColorTarget& t, const core::View* shownView) const
+{
+    const core::View& v = shownView ? *shownView : m_view;
+    if (!t.valid || t.fixed || m_stale || t.h < 1) return 1e9;
+    const double r = (t.view.scale / v.scale).toDouble();   // over 1: the picture is magnified
+    if (!(r > 0.25 && r < 64.0)) return 1e9;
+    // The middle of the view must lie on the picture.
+    const core::ComplexExp d = v.centerOffsetFrom(t.view.cx, t.view.cy) * (core::FloatExp(1.0) / t.view.scale);
+    const std::complex<double> o = d.toComplex();
+    const double aspect = double(t.w) / double(t.h);
+    if (!(std::abs(o) < 1.0 + aspect)) return 1e9;
+    const double ca = std::cos(-t.view.angle), sa = std::sin(-t.view.angle);
+    if (std::fabs(o.real() * ca - o.imag() * sa) > aspect || std::fabs(o.real() * sa + o.imag() * ca) > 1.0) return 1e9;
+    // Shrunk pictures are sharp, but a picture made for this very view is better: the nearer 1, the better.
+    return r >= 1.0 ? r * t.divisor : t.divisor * (1.0 + 0.25 * (1.0 / r - 1.0));
+}
+
+bool RenderCore::coversView(const ColorTarget& t) const
+{
+    if (!t.valid || t.fixed || m_stale || t.h < 1) return false;
+    const double r = (t.view.scale / m_view.scale).toDouble();
+    if (!(r >= 0.97 && r < 64.0) || std::fabs(t.view.angle - m_view.angle) > 0.002 * r) return false;
+    const core::ComplexExp d = m_view.centerOffsetFrom(t.view.cx, t.view.cy) * (core::FloatExp(1.0) / m_view.scale);
+    const std::complex<double> o = d.toComplex();
+    const double ca = std::cos(-m_view.angle), sa = std::sin(-m_view.angle);
+    const double u = o.real() * ca - o.imag() * sa, v = o.real() * sa + o.imag() * ca;   // in the view's units
+    const double aspect = double(m_w) / double(std::max(m_h, 1));
+    return std::fabs(u) <= (r - 0.97) * aspect + 0.01 && std::fabs(v) <= (r - 0.97) + 0.01;
 }
 
 CoreStatus RenderCore::status() const

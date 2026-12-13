@@ -203,6 +203,7 @@ void GpuEngine::release()
     for (unsigned* b : {&m_buddhaHist, &m_buddhaMax})
         if (*b) { glDeleteBuffers(1, b); *b = 0; }
     m_buddhaW = m_buddhaH = 0;
+    if (m_mipSampler) { glDeleteSamplers(1, &m_mipSampler); m_mipSampler = 0; }
     freeTarget(m_scratch);
     for (int i = 0; i < 2; ++i) {
         if (m_bloomFbo[i]) { glDeleteFramebuffers(1, &m_bloomFbo[i]); m_bloomFbo[i] = 0; }
@@ -454,6 +455,8 @@ void GpuEngine::beginFrame(RawFrame& frame, const PassParams& p)
     frame.maxIterations = p.maxIterations;
     frame.shifted = false;
     frame.computedPixels = 0;
+    frame.rounds = 0;
+    frame.worstRoundMs = 0;
     ensureFrameTextures(frame, frame.rawW, frame.rawH);
 
     const PassStats zero;
@@ -590,15 +593,19 @@ void GpuEngine::dispatchTile(const QRect& r, int slot, int budget, bool resume, 
     glDispatchCompute(GLuint((r.width() + 7) / 8), GLuint((r.height() + 7) / 8), 1);
 }
 
-int GpuEngine::iterationsPerDispatch(long long groupPixels) const
+int GpuEngine::iterationsPerDispatch(long long groupPixels, double sliceMs) const
 {
     if (m_chunkOverride > 0) return m_chunkOverride;
     // At worst every active pixel of the group runs the whole budget: keep that under a fixed amount of work, so
     // one dispatch never keeps the graphics card busy long enough for Windows to reset its driver (about 2 s).
     // Boxing's border phases touch only a share of the pixels (64-pixel borders 1/16, 16-pixel borders 3/16).
     const double share = m_phase == 1 ? 0.07 : m_phase == 2 ? 0.2 : 1.0;
-    const double perPixel = kWorkCap / (double(std::max<long long>(groupPixels, 1)) * share);
-    return int(std::clamp<double>(perPixel, 1000.0, double(m_pass.maxIterations)));
+    const double pixels = double(std::max<long long>(groupPixels, 1)) * share;
+    double perPixel = kWorkCap / pixels;
+    // ...and no more than fits the time the caller has for this round, so the screen is never held up: unfinished
+    // pixels go on in the next round. Until this card's speed is known, a small round.
+    if (sliceMs > 0) perPixel = std::min(perPixel, m_msPerWork > 0 ? sliceMs / (m_msPerWork * pixels) : 1000.0);
+    return int(std::min(double(std::max(m_pass.maxIterations, 1)), std::max(250.0, perPixel)));
 }
 
 bool GpuEngine::continuePass(RawFrame& frame, double budgetMs)
@@ -651,16 +658,28 @@ bool GpuEngine::continuePass(RawFrame& frame, double budgetMs)
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         QElapsedTimer t;
         t.start();
-        const int budget = iterationsPerDispatch(m_groupPixels);
+        const double sliceMs = std::max(1.5, budgetMs - double(timer.nsecsElapsed()) / 1e6);
+        const int budget = iterationsPerDispatch(m_groupPixels, sliceMs);
         for (int i = 0; i < m_group.size(); ++i) dispatchTile(m_group[i], i, budget, m_resume, m_phase);
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
         quint32 unfinished = 0;
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_stats);
         glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, offsetof(PassStats, unfinished), sizeof(unfinished), &unfinished);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        frame.gpuMs += double(t.nsecsElapsed()) / 1e6;
+        const double roundMs = double(t.nsecsElapsed()) / 1e6;
+        frame.gpuMs += roundMs;
+        ++frame.rounds;
+        frame.worstRoundMs = std::max(frame.worstRoundMs, roundMs);
         didRound = true;
         if (unfinished > 0) {
+            // The unfinished pixels ran the whole budget. When they are most of the round's pixels, its time tells
+            // what a pixel-iteration costs on this card, and so how much fits the next round. (A round where most
+            // pixels left early tells nothing: its time is mostly the cost of asking.)
+            const double share = m_phase == 1 ? 0.07 : m_phase == 2 ? 0.2 : 1.0;
+            if (double(unfinished) >= 0.5 * double(m_groupPixels) * share) {
+                const double per = roundMs / (double(unfinished) * double(budget));
+                m_msPerWork = m_msPerWork < 0 ? per : 0.7 * m_msPerWork + 0.3 * per;
+            }
             m_resume = true;
             continue;
         }
@@ -714,7 +733,9 @@ void GpuEngine::ensureTarget(ColorTarget& t, int w, int h)
     freeTarget(t);
     glGenTextures(1, &t.tex);
     glBindTexture(GL_TEXTURE_2D, t.tex);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+    int levels = 1;   // the smaller copies, for a picture drawn shrunk (display() fills and uses them)
+    for (int m = std::max(w, h); m > 1; m >>= 1) ++levels;
+    glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, w, h);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -727,6 +748,7 @@ void GpuEngine::ensureTarget(ColorTarget& t, int w, int h)
     t.w = w;
     t.h = h;
     t.valid = false;
+    t.mips = false;
 }
 
 void GpuEngine::freeTarget(ColorTarget& t)
@@ -815,6 +837,8 @@ void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double
     target.view = raw.view;
     target.valid = true;
     target.fixed = c.sphereSize > 0;
+    target.divisor = raw.divisor;
+    target.mips = false;   // made when the picture is first drawn shrunk
 }
 
 void GpuEngine::sphere(ColorTarget& target, const core::ColorParams& c)
@@ -898,12 +922,13 @@ void GpuEngine::bloom(ColorTarget& target, const core::ColorParams& c)
     glUseProgram(0);
 }
 
-void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int screenW, int screenH, const QColor& bg)
+void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int screenW, int screenH, const QColor& bg,
+                        bool over)
 {
     if (!m_ready) return;
     glViewport(0, 0, screenW, screenH);
     if (!picture.valid) {
-        clear(screenW, screenH, bg);
+        if (!over) clear(screenW, screenH, bg);
         return;
     }
     // q_old = M q_new + T, with M = (s1 / s0) R(a1 - a0) and T = R(-a0) (c1 - c0) / s0. A ball stays where it is
@@ -924,15 +949,36 @@ void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int s
     auto loc = [&](const char* n) { return glGetUniformLocation(m_progDisplay, n); };
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, picture.tex);
+    // Picture pixels per screen pixel: under 1 the picture is magnified (a sharper filter than bilinear), over 1 it
+    // is shrunk (its smaller copies, blended, so fine detail doesn't shimmer as the view moves).
+    const double density = r * double(picture.h) / double(std::max(screenH, 1));
+    const bool sharp = density < 0.97, shrunk = density > 1.03;
+    if (shrunk) {
+        if (!picture.mips) {
+            glGenerateMipmap(GL_TEXTURE_2D);
+            const_cast<ColorTarget&>(picture).mips = true;
+        }
+        if (!m_mipSampler) {
+            glGenSamplers(1, &m_mipSampler);
+            glSamplerParameteri(m_mipSampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glSamplerParameteri(m_mipSampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glSamplerParameteri(m_mipSampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glSamplerParameteri(m_mipSampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        glBindSampler(0, m_mipSampler);
+    }
     glUniform1i(loc("uImage"), 0);
     glUniform2f(loc("uImageSize"), float(picture.w), float(picture.h));
     glUniform2f(loc("uScreen"), float(screenW), float(screenH));
     glUniformMatrix2fv(loc("uM"), 1, GL_FALSE, m);
     glUniform2f(loc("uT"), float(tx), float(ty));
     glUniform3f(loc("uBackground"), float(bg.redF()), float(bg.greenF()), float(bg.blueF()));
+    glUniform1i(loc("uOver"), over ? 1 : 0);
+    glUniform1i(loc("uSharp"), sharp ? 1 : 0);
     glBindVertexArray(m_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
+    if (shrunk) glBindSampler(0, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glUseProgram(0);
 }

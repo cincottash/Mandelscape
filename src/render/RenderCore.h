@@ -1,6 +1,8 @@
 // Decides what to render and when: keeps a reference orbit that fits the view (computed on a worker thread),
-// renders quick low-resolution previews while the view moves and the full picture when it rests, adjusts the
-// iteration limit, and recolors without recomputing when only colors change.
+// adjusts the iteration limit, and recolors without recomputing when only colors change. While the view moves,
+// the pictures already made follow it on the screen (moved, zoomed, turned), and the next one is the sharpest
+// that still arrives in time: a pan computes only the edges that come into view, a zoom gets full-resolution
+// pictures a few times a second, and a coarse preview is drawn only when nothing on the screen shows the view.
 #pragma once
 
 #include "GpuEngine.h"
@@ -58,6 +60,11 @@ public:
     bool step(double budgetMs, bool moving);
     // The newest finished colors (follow the current view with GpuEngine::display()).
     const ColorTarget& picture() const { return m_picture; }
+    // The picture before it, kept for the parts of the screen the newest one doesn't reach (it may be invalid).
+    const ColorTarget& under() const { return m_under; }
+    // How blurred picture `t` shows a view (`shown`, or the view being rendered): 1 = pixel for pixel, 4 = each of
+    // its pixels 4 across, huge = it doesn't show the view at all. The screen draws the least blurred one last.
+    double blurOf(const ColorTarget& t, const core::View* shown = nullptr) const;
     // The newest finished raw frame (for the autopilot's look at the picture), or null.
     const RawFrame* frontFrame() const { return (m_front >= 0 && m_frames[m_front].complete) ? &m_frames[m_front] : nullptr; }
     CoreStatus status() const;
@@ -126,6 +133,9 @@ private:
     PassParams passParams(const core::View& v, int outW, int outH, int ss, int maxIt) const;
     void afterFullPass(const RawFrame& f);
     void afterShiftedPass(const RawFrame& f);
+    void showFrame(const RawFrame& f);   // a finished frame's colors become the newest picture
+    void recolor(const RawFrame& f);     // the newest picture again, in the colors of now
+    bool coversView(const ColorTarget& t) const;   // the picture reaches (nearly) every corner of the view
     void retryGlitches(const RawFrame& f, quint64 pixels);
     // Whether frame f, moved by whole pixels, shows the pass `want` (it differs only in the place and they still
     // overlap), and by how much: new raw pixel (x, y) = f's (x + *dx, y + *dy).
@@ -182,8 +192,13 @@ private:
     int m_activeSS = 1;
     bool m_activeShift = false;     // the pass in progress is a shifted one (startShiftedPass)
     long m_reuseFromRefId = 0;      // frames computed with an older reference can't be shifted (another fractal, glitches)
-    ColorTarget m_picture;
+    bool m_activeCover = false;     // the pass in progress is a quick picture for an uncovered rim
+    bool m_coverDone = false;       // the last finished pass was one: the next is a real picture
+    bool m_stale = false;           // the pictures show another fractal than the one set now
+    ColorTarget m_picture, m_under;
     double m_msPerPixelFull = -1;   // the measured cost of a full-resolution pixel, for preview sizing
+    double m_recentCost[3] = {-1, -1, -1};   // of the last full pictures
+    unsigned m_recentCostAt = 0;
     int m_autoIter = 1000;
     double m_autoIterScaleLog2 = 0; // log2 of the scale where m_autoIter was learned
     double m_lastFullMs = 0;
