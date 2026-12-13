@@ -65,6 +65,13 @@ public:
     // How blurred picture `t` shows a view (`shown`, or the view being rendered): 1 = pixel for pixel, 4 = each of
     // its pixels 4 across, huge = it doesn't show the view at all. The screen draws the least blurred one last.
     double blurOf(const ColorTarget& t, const core::View* shown = nullptr) const;
+    // Whether the vignette, the grain and the bloom are added as the screen is put together (GpuEngine::display,
+    // beginScreen, endScreen): the window's pictures don't carry them then. False while a picture does (on a
+    // ball, or the Buddhabrot's).
+    bool screenEffects() const;
+    // The newest picture with every effect in it, as a saved picture has them (thumbnails, tests). False if there
+    // is none to make it from: picture() is the one to take then.
+    bool pictureWithEffects(ColorTarget& into);
     // The newest finished raw frame (for the autopilot's look at the picture), or null.
     const RawFrame* frontFrame() const { return (m_front >= 0 && m_frames[m_front].complete) ? &m_frames[m_front] : nullptr; }
     CoreStatus status() const;
@@ -135,6 +142,7 @@ private:
     void afterShiftedPass(const RawFrame& f);
     void showFrame(const RawFrame& f);   // a finished frame's colors become the newest picture
     void recolor(const RawFrame& f);     // the newest picture again, in the colors of now
+    core::ColorParams pictureColors() const;   // the colors without the effects that belong to the screen
     bool coversView(const ColorTarget& t) const;   // the picture reaches (nearly) every corner of the view
     void retryGlitches(const RawFrame& f, quint64 pixels);
     // Whether frame f, moved by whole pixels, shows the pass `want` (it differs only in the place and they still

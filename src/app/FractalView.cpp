@@ -305,13 +305,20 @@ void FractalView::paintGL()
     const render::ColorTarget& top = m_core->picture();
     const render::ColorTarget& under = m_core->under();
     const double blurUnder = (top.valid && !top.fixed && under.valid) ? m_core->blurOf(under, &m_view) : 1e9;
+    // The vignette, the grain and the bloom span the whole screen, so they are added here, to the pictures put
+    // together, in the order a saved picture gets them.
+    const bool effects = m_core->screenEffects() && top.valid;
+    const double vignette = effects ? m_colors.vignette : 0.0, grain = effects ? m_colors.grain : 0.0;
+    const bool bloom = effects && m_colors.bloom > 0;
+    if (bloom) m_gpu.beginScreen(W, H);
     if (blurUnder < 1e8) {
         const bool underBetter = blurUnder < m_core->blurOf(top, &m_view);
-        m_gpu.display(underBetter ? top : under, m_view, W, H, kBackground);
-        m_gpu.display(underBetter ? under : top, m_view, W, H, kBackground, true);
+        m_gpu.display(underBetter ? top : under, m_view, W, H, kBackground, false, vignette, grain);
+        m_gpu.display(underBetter ? under : top, m_view, W, H, kBackground, true, vignette, grain);
     } else {
-        m_gpu.display(top, m_view, W, H, kBackground);
+        m_gpu.display(top, m_view, W, H, kBackground, false, vignette, grain);
     }
+    if (bloom) m_gpu.endScreen(m_colors);
 
     ++m_framesCounted;
     if (now - m_fpsWindowStart > 500'000'000) {
@@ -491,7 +498,10 @@ QImage FractalView::currentPicture()
 {
     if (!m_ok || !m_core->picture().valid) return {};
     makeCurrent();
-    QImage img = m_gpu.readTarget(m_core->picture());
+    // With the vignette and the grain in it, as a saved picture has them (on the screen they are drawn over it).
+    render::ColorTarget whole;
+    QImage img = m_gpu.readTarget(m_core->pictureWithEffects(whole) ? whole : m_core->picture());
+    m_gpu.freeTarget(whole);
     doneCurrent();
     return img;
 }

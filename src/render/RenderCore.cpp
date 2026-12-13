@@ -779,16 +779,42 @@ void RenderCore::showFrame(const RawFrame& f)
     // view turned), the old one still shows. Old colors are no use there.
     std::swap(m_picture, m_under);
     if (m_colorsDirty || m_colors.cycleSpeed != 0.0 || m_stale) m_under.valid = false;
-    m_gpu.colorize(f, m_colors, m_time, m_picture);
+    m_gpu.colorize(f, pictureColors(), m_time, m_picture);
     m_colorsDirty = false;
     m_stale = false;
 }
 
 void RenderCore::recolor(const RawFrame& f)
 {
-    m_gpu.colorize(f, m_colors, m_time, m_picture);
+    m_gpu.colorize(f, pictureColors(), m_time, m_picture);
     m_under.valid = false;
     m_colorsDirty = false;
+}
+
+core::ColorParams RenderCore::pictureColors() const
+{
+    // The vignette, the grain and the bloom are the screen's: a picture is shown moved and zoomed while the view
+    // moves, and would carry its darkened corners and its glow along. (A ball stays where it is and keeps them.)
+    core::ColorParams c = m_colors;
+    if (c.sphereSize <= 0) {
+        c.vignette = 0.0;
+        c.grain = 0.0;
+        c.bloom = 0.0;
+    }
+    return c;
+}
+
+bool RenderCore::screenEffects() const
+{
+    return !m_fractal.buddhabrot() && !m_picture.fixed && m_colors.sphereSize <= 0;
+}
+
+bool RenderCore::pictureWithEffects(ColorTarget& into)
+{
+    const RawFrame* f = frontFrame();
+    if (!f || m_fractal.buddhabrot()) return false;
+    m_gpu.colorize(*f, m_colors, m_time, into);
+    return true;
 }
 
 double RenderCore::blurOf(const ColorTarget& t, const core::View* shownView) const

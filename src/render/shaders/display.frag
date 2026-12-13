@@ -13,6 +13,19 @@ uniform vec2 uT;
 uniform vec3 uBackground;
 uniform int uOver;           // 1: drawn over what is there already
 uniform int uSharp;          // 1: the picture is magnified
+uniform float uFeather;      // drawn over another picture without covering the screen: its rim fades out (share of its height)
+// The vignette and the grain belong to the screen, not to a picture: a picture shown moved or zoomed would carry
+// its darkened corners and its grain along (a dim frame growing across the screen during a zoom). The same formulas
+// as colorize.frag, which puts them into saved pictures.
+uniform float uVignette;
+uniform float uGrain;
+
+float hash(vec2 p)
+{
+    p = fract(p * vec2(443.897, 441.423));
+    p += dot(p, p.yx + 19.19);
+    return fract((p.x + p.y) * p.x);
+}
 
 // Catmull-Rom in 9 bilinear lookups (the 16 texels around `ip`, in picture pixels).
 vec3 catmullRom(vec2 ip)
@@ -54,5 +67,18 @@ void main()
         fragColor = vec4(uBackground, 1.0);
         return;
     }
-    fragColor = vec4(uSharp != 0 ? catmullRom(ip) : texture(uImage, uv).rgb, 1.0);
+    vec3 col = uSharp != 0 ? catmullRom(ip) : texture(uImage, uv).rgb;
+    if (uVignette > 0.0) {
+        float aspect = uScreen.x / uScreen.y;
+        vec2 c = px / uScreen - 0.5;
+        float r = length(c * vec2(aspect, 1.0)) / length(vec2(aspect, 1.0) * 0.5);
+        col *= 1.0 - uVignette * smoothstep(0.35, 1.05, r);
+    }
+    if (uGrain > 0.0) col += (hash(floor(px)) - 0.5) * 0.35 * uGrain;
+    float alpha = 1.0;
+    if (uOver != 0 && uFeather > 0.0) {
+        vec2 rim = min(uv, 1.0 - uv) * vec2(uImageSize.x / uImageSize.y, 1.0);
+        alpha = smoothstep(0.0, uFeather, min(rim.x, rim.y));
+    }
+    fragColor = vec4(clamp(col, 0.0, 1.0), alpha);
 }

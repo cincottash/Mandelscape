@@ -205,6 +205,7 @@ void GpuEngine::release()
     m_buddhaW = m_buddhaH = 0;
     if (m_mipSampler) { glDeleteSamplers(1, &m_mipSampler); m_mipSampler = 0; }
     freeTarget(m_scratch);
+    freeTarget(m_screen);
     for (int i = 0; i < 2; ++i) {
         if (m_bloomFbo[i]) { glDeleteFramebuffers(1, &m_bloomFbo[i]); m_bloomFbo[i] = 0; }
         if (m_bloomTex[i]) { glDeleteTextures(1, &m_bloomTex[i]); m_bloomTex[i] = 0; }
@@ -922,8 +923,28 @@ void GpuEngine::bloom(ColorTarget& target, const core::ColorParams& c)
     glUseProgram(0);
 }
 
+void GpuEngine::beginScreen(int w, int h)
+{
+    if (!m_ready) return;
+    GLint prev = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+    m_screenPrevFbo = GLuint(prev);
+    ensureTarget(m_screen, w, h);
+    glBindFramebuffer(GL_FRAMEBUFFER, m_screen.fbo);
+}
+
+void GpuEngine::endScreen(const core::ColorParams& c)
+{
+    if (!m_ready || !m_screen.fbo) return;
+    if (c.bloom > 0) bloom(m_screen, c);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, m_screen.fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_screenPrevFbo);
+    glBlitFramebuffer(0, 0, m_screen.w, m_screen.h, 0, 0, m_screen.w, m_screen.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, m_screenPrevFbo);
+}
+
 void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int screenW, int screenH, const QColor& bg,
-                        bool over)
+                        bool over, double vignette, double grain)
 {
     if (!m_ready) return;
     glViewport(0, 0, screenW, screenH);
@@ -975,9 +996,30 @@ void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int s
     glUniform3f(loc("uBackground"), float(bg.redF()), float(bg.greenF()), float(bg.blueF()));
     glUniform1i(loc("uOver"), over ? 1 : 0);
     glUniform1i(loc("uSharp"), sharp ? 1 : 0);
+    glUniform1f(loc("uVignette"), float(vignette));
+    glUniform1f(loc("uGrain"), float(grain));
+    // Over another picture, this one's rim fades out, so no seam shows where the two meet (they differ in
+    // sharpness and glow). Not when it covers the whole screen: then nothing of the other one may show through.
+    float feather = 0.f;
+    if (over) {
+        const double screenAspect = double(screenW) / double(std::max(screenH, 1));
+        const double pictureAspect = double(picture.w) / double(std::max(picture.h, 1));
+        bool covers = true;
+        for (const double sx : {-1.0, 1.0})
+            for (const double sy : {-1.0, 1.0}) {
+                const double qx = sx * screenAspect, qy = sy;
+                const double ox = m[0] * qx + m[2] * qy + tx, oy = m[1] * qx + m[3] * qy + ty;
+                if (std::fabs(ox) > pictureAspect + 1e-3 || std::fabs(oy) > 1.0 + 1e-3) covers = false;
+            }
+        if (!covers) feather = 0.04f;
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);   // the screen's own alpha stays
+    }
+    glUniform1f(loc("uFeather"), feather);
     glBindVertexArray(m_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
+    if (over) glDisable(GL_BLEND);
     if (shrunk) glBindSampler(0, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glUseProgram(0);
