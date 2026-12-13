@@ -16,6 +16,7 @@ namespace render {
 namespace {
 
 constexpr double kWideBelowLog2 = -80.0;   // scales below 2^-80 need the extended-range shader
+constexpr double kShiftLagMs = 100.0;      // while moving, uncovered edges that take longer get a preview instead
 
 bool sameView(const core::View& a, const core::View& b)
 {
@@ -23,15 +24,36 @@ bool sameView(const core::View& a, const core::View& b)
         && mpfr_equal_p(a.cx.raw(), b.cx.raw()) && mpfr_equal_p(a.cy.raw(), b.cy.raw());
 }
 
-bool samePassContent(const PassParams& a, const PassParams& b)
+// Everything but the place: the same numbers come out for the same point of the plane.
+bool sameButPlace(const PassParams& a, const PassParams& b)
 {
-    return sameView(a.view, b.view) && a.maxIterations == b.maxIterations && a.escapeRadius == b.escapeRadius
+    return a.view.scale.m == b.view.scale.m && a.view.scale.e == b.view.scale.e && a.view.angle == b.view.angle
+        && a.maxIterations == b.maxIterations && a.escapeRadius == b.escapeRadius
         && a.julia == b.julia && a.power == b.power && a.formula == b.formula && a.stripes == b.stripes
         && a.stripeDensity == b.stripeDensity && a.trap == b.trap && a.trapX == b.trapX && a.trapY == b.trapY
         && a.trapSize == b.trapSize
-        && a.wideRange == b.wideRange && a.useBla == b.useBla && a.boxing == b.boxing && a.shallowCheck == b.shallowCheck
-        && a.offset.x == b.offset.x && a.offset.y == b.offset.y
-        && a.offset.e == b.offset.e;
+        && a.wideRange == b.wideRange && a.boxing == b.boxing && a.shallowCheck == b.shallowCheck;
+}
+
+bool samePassContent(const PassParams& a, const PassParams& b)
+{
+    return sameView(a.view, b.view) && sameButPlace(a, b) && a.useBla == b.useBla
+        && a.offset.x == b.offset.x && a.offset.y == b.offset.y && a.offset.e == b.offset.e;
+}
+
+// How far `want`'s view is from `from`'s, in `from`'s output pixels (x to the right, y down), when the two differ
+// only in the place (the same zoom, turn, size and everything else). False otherwise.
+bool placeOffset(const PassParams& from, const PassParams& want, double* px, double* py)
+{
+    if (!sameButPlace(from, want) || from.outW != want.outW || from.outH != want.outH || from.ss != want.ss) return false;
+    const core::ComplexExp d = want.view.centerOffsetFrom(from.view.cx, from.view.cy) * (core::FloatExp(1.0) / from.view.scale);
+    const std::complex<double> t = d.toComplex();
+    const double ca = std::cos(-from.view.angle), sa = std::sin(-from.view.angle);
+    const double u = t.real() * ca - t.imag() * sa, v = t.real() * sa + t.imag() * ca;   // view units
+    const double hh = std::max(1, from.outH) / 2.0;
+    *px = u * hh;
+    *py = -v * hh;
+    return std::isfinite(*px) && std::isfinite(*py);
 }
 
 }  // namespace
@@ -57,6 +79,7 @@ void RenderCore::setFractal(const core::FractalParams& f)
         m_ref = RefState();
         m_autoIter = 0;
         m_glitchRetries = 0;
+        m_reuseFromRefId = m_nextRefId;   // the old pictures show another fractal (a Julia seed isn't in the pass)
     }
     if (formula || iters) m_dirty = true;
 }
@@ -331,16 +354,102 @@ void RenderCore::afterFullPass(const RawFrame& f)
             m_autoIterScaleLog2 = f.view.scale.log2Abs();
         }
     }
+    retryGlitches(f, pixels);
+}
+
+void RenderCore::retryGlitches(const RawFrame& f, quint64 pixels)
+{
     // Pixels that outlived an escaping reference lose precision: start a reference at the deepest pixel instead.
+    const PassStats& s = f.stats;
     if (s.glitches > std::max<quint64>(16, pixels / 2000) && m_glitchRetries < 3 && !m_jobRunning) {
         ++m_glitchRetries;
         const int x = int(s.maxIdx % quint32(f.rawW)), y = int(s.maxIdx / quint32(f.rawW));
         core::BigFloat px(f.view.cx.precision()), py(f.view.cy.precision());
         planePoint(f.view, f.rawW, f.rawH, x + 0.5, y + 0.5, &px, &py);
         requestReference(f.view, maxIterationsFor(f.view), f.outW, f.outH, false, &px, &py);
+        m_reuseFromRefId = m_nextRefId;   // the pictures made so far hold the glitches: compute them again
     } else if (s.glitches == 0) {
         m_glitchRetries = 0;
     }
+}
+
+void RenderCore::afterShiftedPass(const RawFrame& f)
+{
+    // Only the uncovered edges were computed: their numbers decide alone when they are a fair share of the picture.
+    const quint64 pixels = quint64(std::max<long long>(f.computedPixels, 0));
+    if (m_fractal.autoIterations && pixels * 10 >= quint64(f.rawW) * quint64(f.rawH)) {
+        if (const int raised = raisedIterations(f.stats, f.maxIterations, pixels, f.view)) {
+            m_autoIter = raised;
+            m_autoIterScaleLog2 = f.view.scale.log2Abs();
+            m_dirty = true;
+        }
+    }
+    if (pixels > 0) retryGlitches(f, pixels);
+}
+
+bool RenderCore::shiftFor(const RawFrame& f, const PassParams& want, int* dx, int* dy) const
+{
+    if (!f.complete || f.divisor != 1 || f.refId < m_reuseFromRefId || f.outW != m_w || f.outH != m_h) return false;
+    double px = 0, py = 0;
+    if (!placeOffset(f.pass, want, &px, &py)) return false;
+    if (std::fabs(px) >= f.outW || std::fabs(py) >= f.outH) return false;   // nothing of it is left on the screen
+    *dx = int(std::lround(px)) * f.ss;
+    *dy = int(std::lround(py)) * f.ss;
+    return true;
+}
+
+bool RenderCore::shiftStep(const RawFrame& front, const PassParams& want, int dx, int dy, double budgetMs, bool moving,
+                           const QElapsedTimer& timer)
+{
+    // A shift in progress goes on while its view is still near the wanted one, though the view moved on meanwhile:
+    // each finished shift is the base of the next, so a long drag never starts over.
+    double ax = 0, ay = 0;
+    const bool goOn = m_passActive && m_activeShift && placeOffset(m_activePass, want, &ax, &ay)
+        && std::fabs(ax) < want.outW / 2.0 && std::fabs(ay) < want.outH / 2.0;
+    if (!goOn) {
+        if (moving && m_msPerPixelFull > 0) {
+            // Edges this slow would trail far behind the hand: a quick blurred preview of the whole view instead.
+            const double keptW = front.rawW - std::abs(dx), keptH = front.rawH - std::abs(dy);
+            const double uncovered = double(front.rawW) * double(front.rawH) - keptW * keptH;
+            if (uncovered * m_msPerPixelFull > kShiftLagMs) return false;
+        }
+        core::View tv = front.view;
+        const double hh = front.outH / 2.0;
+        tv.pan(double(dx / front.ss) / hh, -double(dy / front.ss) / hh);
+        const PassParams p = passParams(tv, front.outW, front.outH, front.ss, want.maxIterations);
+        m_back = (m_front == 0) ? 1 : 0;
+        m_gpu.startShiftedPass(m_frames[m_back], p, front, dx, dy);
+        m_frames[m_back].refId = m_ref.id;
+        m_frames[m_back].divisor = 1;
+        m_passActive = m_activeShift = true;
+        m_activePass = p;
+        m_activeDivisor = 1;
+        m_activeSS = front.ss;
+    }
+    const double left = std::max(2.0, budgetMs - double(timer.nsecsElapsed()) / 1e6);
+    if (m_gpu.continuePass(m_frames[m_back], left)) {
+        m_passActive = m_activeShift = false;
+        m_front = m_back;
+        RawFrame& f = m_frames[m_front];
+        afterShiftedPass(f);
+        m_gpu.colorize(f, m_colors, m_time, m_picture);
+        m_colorsDirty = false;
+    } else if (m_colorsDirty || m_colors.cycleSpeed != 0.0) {
+        m_gpu.colorize(front, m_colors, m_time, m_picture);
+        m_colorsDirty = false;
+    }
+    return true;
+}
+
+bool RenderCore::snapToPicture(core::View* v) const
+{
+    const RawFrame* f = frontFrame();
+    if (!f || m_passActive || m_fractal.buddhabrot() || sameView(*v, f->view)) return false;
+    int dx = 1, dy = 1;
+    if (!shiftFor(*f, passParams(*v, f->outW, f->outH, f->ss, maxIterationsFor(*v)), &dx, &dy) || dx != 0 || dy != 0)
+        return false;
+    *v = f->view;
+    return true;
 }
 
 void RenderCore::planePoint(const core::View& v, int w, int h, double px, double py, core::BigFloat* x,
@@ -471,9 +580,25 @@ bool RenderCore::step(double budgetMs, bool moving)
         return 32;
     };
     const RawFrame* front = m_front >= 0 ? &m_frames[m_front] : nullptr;
-    const bool frontCurrent = front && front->complete && front->refId == m_ref.id && front->maxIterations == maxIt
+    bool frontCurrent = front && front->complete && front->refId == m_ref.id && front->maxIterations == maxIt
         && front->outW == std::max(1, m_w / front->divisor) && front->outH == std::max(1, m_h / front->divisor)
         && samePassContent(passParams(m_view, front->outW, front->outH, 1, maxIt), front->pass);
+
+    // Panning: the view is the sharp picture's moved, so its pixels are kept and only the edges that come into view
+    // are computed, at full resolution, instead of the whole view again (blurred while it moves).
+    if (!frontCurrent && front) {
+        const PassParams want = passParams(m_view, front->outW, front->outH, front->ss, maxIt);
+        int dx = 0, dy = 0;
+        if (shiftFor(*front, want, &dx, &dy)) {
+            if (dx == 0 && dy == 0) {
+                frontCurrent = true;   // less than half a pixel away (FractalView snaps the view onto it at rest)
+            } else if (shiftStep(*front, want, dx, dy, budgetMs, moving, timer)) {
+                m_dirty = false;
+                return true;
+            }
+        }
+    }
+    if (m_activeShift) m_passActive = m_activeShift = false;   // a shift no longer wanted
     const int frontDiv = frontCurrent ? front->divisor : 0;
     int wantDiv = 0, wantSS = 0;
     if (moving) {
@@ -521,7 +646,8 @@ bool RenderCore::step(double budgetMs, bool moving)
                 if (m_msPerPixelFull < 0) m_msPerPixelFull = perPx;
                 else m_msPerPixelFull = 0.7 * m_msPerPixelFull + 0.3 * perPx;
             }
-            if (wantDiv == 1 && wantSS == 1) afterFullPass(f);
+            if (f.shifted) afterShiftedPass(f);
+            else if (wantDiv == 1 && wantSS == 1) afterFullPass(f);
             m_gpu.colorize(f, m_colors, m_time, m_picture);
             m_colorsDirty = false;
         }
@@ -597,6 +723,8 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
         return {};
     }
     ss = std::clamp(ss, 1, 4);
+    // The graphics card's pass state now belongs to this picture: the window's pass in progress starts again after.
+    m_passActive = m_activeShift = false;
     core::View v = v0;
     v.fitPrecision();
     m_gpu.setPalette(core::paletteByName(m_colors.palette).sample(1024));

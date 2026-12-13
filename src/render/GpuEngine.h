@@ -55,6 +55,8 @@ struct RawFrame {
     int maxIterations = 0;
     long refId = 0;               // which reference orbit it was computed with (set by the caller)
     int divisor = 1;              // 1 = full resolution, 4 = a quarter-size preview (set by the caller)
+    bool shifted = false;         // another frame moved by whole pixels: only the uncovered edges were computed
+    long long computedPixels = 0; // raw pixels the pass computed (the rest were copied)
 };
 
 // Buddhabrot: what is counted, and where.
@@ -101,6 +103,10 @@ public:
 
     // Starts computing `frame` for these parameters; continuePass() does the work in slices.
     void startPass(RawFrame& frame, const PassParams& p);
+    // The same for a view that is `from`'s moved by whole raw pixels: raw pixel (x, y) of the new frame is pixel
+    // (x + dx, y + dy) of `from`. The pixels both cover are copied; only the uncovered edges are computed. `from`
+    // must be complete and the same size, and `p` the same as its pass but for the place.
+    void startShiftedPass(RawFrame& frame, const PassParams& p, const RawFrame& from, int dx, int dy);
     // Works until the budget is spent. True when the whole frame is done.
     bool continuePass(RawFrame& frame, double budgetMs);
     bool passPending() const { return !m_tiles.empty() || m_groupActive; }
@@ -140,6 +146,8 @@ private:
     unsigned link(std::initializer_list<unsigned> shaders, QString* error);
     void ensureFrameTextures(RawFrame& f, int w, int h);
     void dispatchTile(const QRect& r, int slot, int budget, bool resume, int pixelSet);
+    void beginFrame(RawFrame& frame, const PassParams& p);   // the frame's fields and textures, the stats zeroed
+    void queueTiles(const QList<QRect>& areas);              // the pass's work: these raw areas, in tiles
     void bindPassUniforms();
     void bloom(ColorTarget& target, const core::ColorParams& c);   // the glow, on the finished colors
     void sphere(ColorTarget& target, const core::ColorParams& c);  // the picture wrapped onto a ball
