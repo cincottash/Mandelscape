@@ -82,6 +82,9 @@ public:
     QImage renderThumbnail(const core::FractalParams& f, const core::ColorParams& c, const core::View& v, int w, int h);
     // Renders until the picture is finished or the time runs out (tests and screenshots). True when finished.
     bool renderUntilIdle(int timeoutMs);
+    // Testing: one screen refresh now, as the screen would ask for it (the window need not be visible). Returns the
+    // milliseconds it took, the graphics card's work included.
+    double frameForTests();
     // The plane point under a widget position, as text with all the digits the zoom needs.
     void pointAt(const QPointF& widgetPos, QString* re, QString* im) const;
     render::RenderCore* core() { return m_core.get(); }
@@ -115,6 +118,7 @@ private:
     void markChanged();
     void advance(double dt);
     void applyZoom(double u, double v, double factor);
+    core::View aimView() const;                  // where the motion in progress ends (or will be shortly)
     void updatePreview();
     void placePreview();
     void autopilotAdvance(double dt, qint64 now);
@@ -165,6 +169,7 @@ private:
     // Autopilot
     bool m_autopilot = false;
     double m_autoRate = 0.6931;   // log of the zoom per second (2x)
+    double m_autoLastRate = 0;    // the rate it zoomed at in the last frame (slowed, stopped or backing out)
     QPointF m_autoTarget;         // where it steers, in current view units
     bool m_autoHasTarget = false;
     qint64 m_autoNextLookNs = 0;

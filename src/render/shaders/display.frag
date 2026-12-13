@@ -1,5 +1,7 @@
 // Draws a finished picture on the screen, moved, zoomed and turned to the current view, so the picture follows
 // every movement at once while the next render is computed. Row 0 of the picture is its top.
+// Several pictures are drawn in turn, the best one for the current view last (uOver: nothing outside the picture).
+// A magnified picture is filtered with a Catmull-Rom spline, which keeps edges far sharper than plain bilinear.
 
 out vec4 fragColor;
 
@@ -9,6 +11,47 @@ uniform vec2 uScreen;        // pixels of the screen area
 uniform mat2 uM;             // current view units -> picture view units
 uniform vec2 uT;
 uniform vec3 uBackground;
+uniform int uOver;           // 1: drawn over what is there already
+uniform int uSharp;          // 1: the picture is magnified
+uniform float uFeather;      // drawn over another picture without covering the screen: its rim fades out (share of its height)
+// The vignette and the grain belong to the screen, not to a picture: a picture shown moved or zoomed would carry
+// its darkened corners and its grain along (a dim frame growing across the screen during a zoom). The same formulas
+// as colorize.frag, which puts them into saved pictures.
+uniform float uVignette;
+uniform float uGrain;
+
+float hash(vec2 p)
+{
+    p = fract(p * vec2(443.897, 441.423));
+    p += dot(p, p.yx + 19.19);
+    return fract((p.x + p.y) * p.x);
+}
+
+// Catmull-Rom in 9 bilinear lookups (the 16 texels around `ip`, in picture pixels).
+vec3 catmullRom(vec2 ip)
+{
+    vec2 c = floor(ip - 0.5) + 0.5;
+    vec2 f = ip - c;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 t0 = (c - 1.0) / uImageSize;
+    vec2 t3 = (c + 2.0) / uImageSize;
+    vec2 t12 = (c + w2 / w12) / uImageSize;
+    vec3 r = vec3(0.0);
+    r += textureLod(uImage, vec2(t0.x, t0.y), 0.0).rgb * (w0.x * w0.y);
+    r += textureLod(uImage, vec2(t12.x, t0.y), 0.0).rgb * (w12.x * w0.y);
+    r += textureLod(uImage, vec2(t3.x, t0.y), 0.0).rgb * (w3.x * w0.y);
+    r += textureLod(uImage, vec2(t0.x, t12.y), 0.0).rgb * (w0.x * w12.y);
+    r += textureLod(uImage, vec2(t12.x, t12.y), 0.0).rgb * (w12.x * w12.y);
+    r += textureLod(uImage, vec2(t3.x, t12.y), 0.0).rgb * (w3.x * w12.y);
+    r += textureLod(uImage, vec2(t0.x, t3.y), 0.0).rgb * (w0.x * w3.y);
+    r += textureLod(uImage, vec2(t12.x, t3.y), 0.0).rgb * (w12.x * w3.y);
+    r += textureLod(uImage, vec2(t3.x, t3.y), 0.0).rgb * (w3.x * w3.y);
+    return clamp(r, 0.0, 1.0);
+}
 
 void main()
 {
@@ -20,8 +63,22 @@ void main()
     vec2 ip = vec2(qo.x * ih + 0.5 * uImageSize.x, -qo.y * ih + ih);
     vec2 uv = ip / uImageSize;
     if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+        if (uOver != 0) discard;
         fragColor = vec4(uBackground, 1.0);
         return;
     }
-    fragColor = vec4(texture(uImage, uv).rgb, 1.0);
+    vec3 col = uSharp != 0 ? catmullRom(ip) : texture(uImage, uv).rgb;
+    if (uVignette > 0.0) {
+        float aspect = uScreen.x / uScreen.y;
+        vec2 c = px / uScreen - 0.5;
+        float r = length(c * vec2(aspect, 1.0)) / length(vec2(aspect, 1.0) * 0.5);
+        col *= 1.0 - uVignette * smoothstep(0.35, 1.05, r);
+    }
+    if (uGrain > 0.0) col += (hash(floor(px)) - 0.5) * 0.35 * uGrain;
+    float alpha = 1.0;
+    if (uOver != 0 && uFeather > 0.0) {
+        vec2 rim = min(uv, 1.0 - uv) * vec2(uImageSize.x / uImageSize.y, 1.0);
+        alpha = smoothstep(0.0, uFeather, min(rim.x, rim.y));
+    }
+    fragColor = vec4(clamp(col, 0.0, 1.0), alpha);
 }

@@ -17,6 +17,10 @@ struct Settings {
     QStringList foldedCards = {QStringLiteral("EDGES"), QStringLiteral("INTERIOR"), QStringLiteral("EFFECTS"),
                                QStringLiteral("SPHERE")};
     bool cardsBothSides = true;       // the cards in two columns, one each side of the picture
+    // Where the cards were dragged to (their titles in English capitals, top to bottom). Empty: the built-in order.
+    QStringList cardsLeft, cardsRight;   // with the cards on both sides
+    QStringList cardsOneColumn;          // with every card on the left
+    bool lockCards = false;              // View > Lock Cards: dragging a card does nothing
     bool alwaysOnTop = false;
     int windowOpacity = 100;          // 30..100 %
     bool juliaPreview = false;        // the Julia set of the point under the pointer, in a corner

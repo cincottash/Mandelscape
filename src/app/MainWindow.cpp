@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "AppData.h"
+#include "CardMover.h"
 #include "FileDialogs.h"
 #include "FractalView.h"
 #include "Language.h"
@@ -273,6 +274,7 @@ void MainWindow::buildMenus()
         m_view->setView(core::View::home(false));
         for (const QString& c : m_cards.keys()) setCardOpen(c, !m_s.foldedCards.contains(c), false);
         arrangeCards();
+        if (m_lockCardsAct) m_lockCardsAct->setChecked(m_s.lockCards);
         applyTheme();
         applyOpacity();
         log(T("Settings are back to their defaults."));
@@ -469,6 +471,15 @@ void MainWindow::buildMenus()
     m_bothSidesAct->setToolTip(T("Puts the Gallery, Places, Effects, Sphere and Activity cards right of the "
                                  "picture, so less scrolling is needed. Off, every card is on the left."));
     connect(m_bothSidesAct, &QAction::toggled, this, [this](bool on) { setCardsBothSides(on); });
+    m_lockCardsAct = m_viewMenu->addAction(T("Lock Cards"));
+    m_lockCardsAct->setCheckable(true);
+    m_lockCardsAct->setChecked(m_s.lockCards);
+    m_lockCardsAct->setToolTip(T("Keeps the cards where they are: dragging them does nothing while this is on."));
+    connect(m_lockCardsAct, &QAction::toggled, this, [this](bool on) {
+        m_s.lockCards = on;
+        if (m_cardMover) m_cardMover->setLocked(on);
+        saveSettingsSoon();
+    });
     m_onTopAct = m_viewMenu->addAction(T("Always on Top"));
     m_onTopAct->setCheckable(true);
     m_onTopAct->setChecked(m_s.alwaysOnTop);
@@ -495,6 +506,7 @@ void MainWindow::buildMenus()
         m_view->setZoomStep(1.5);
         for (const QString& c : m_cards.keys()) setCardOpen(c, !m_s.foldedCards.contains(c), false);
         arrangeCards();
+        if (m_lockCardsAct) m_lockCardsAct->setChecked(m_s.lockCards);
         applyOpacity();
         saveSettingsSoon();
     });
@@ -693,17 +705,46 @@ const QStringList& rightCards()
 void MainWindow::arrangeCards()
 {
     if (!m_leftCol || !m_rightCol) return;
+    if (m_cardMover) m_cardMover->settle();   // a sliding card is hidden for the moment: it arrives first
     const bool both = m_s.cardsBothSides;
     // Each card keeps its own shown or hidden state (Sine Waves and Buddhabrot show only for their style and type).
     QHash<QString, bool> shown;
     for (const QString& name : m_cardOrder) shown.insert(name, !m_cards[name].frame->isHidden());
     for (QVBoxLayout* col : {m_leftCol, m_rightCol})
         while (QLayoutItem* it = col->takeAt(0)) delete it;   // the layout items only: the cards stay
+    // The built-in places, then the user's own (cards dragged elsewhere). A card that a saved order doesn't list
+    // (new in a later version) keeps its built-in place.
+    QStringList left, right;
     for (const QString& name : m_cardOrder)
-        if (!both || !rightCards().contains(name)) m_leftCol->addWidget(m_cards[name].frame);
+        if (!both || !rightCards().contains(name)) left << name;
     if (both)
         for (const QString& name : rightCards())
-            if (m_cards.contains(name)) m_rightCol->addWidget(m_cards[name].frame);
+            if (m_cards.contains(name)) right << name;
+    auto known = [&](const QStringList& saved) {
+        QStringList out;
+        for (const QString& n : saved)
+            if (m_cards.contains(n) && !out.contains(n)) out << n;
+        return out;
+    };
+    if (both && (!m_s.cardsLeft.isEmpty() || !m_s.cardsRight.isEmpty())) {
+        QStringList l = known(m_s.cardsLeft), r = known(m_s.cardsRight);
+        for (const QString& n : l) r.removeAll(n);
+        auto addMissing = [&](QStringList& into, const QStringList& builtIn) {
+            for (int i = 0; i < builtIn.size(); ++i)
+                if (!l.contains(builtIn[i]) && !r.contains(builtIn[i])) into.insert(std::min(i, int(into.size())), builtIn[i]);
+        };
+        addMissing(l, left);
+        addMissing(r, right);
+        left = l;
+        right = r;
+    } else if (!both && !m_s.cardsOneColumn.isEmpty()) {
+        QStringList one = known(m_s.cardsOneColumn);
+        for (int i = 0; i < left.size(); ++i)
+            if (!one.contains(left[i])) one.insert(std::min(i, int(one.size())), left[i]);
+        left = one;
+    }
+    for (const QString& name : std::as_const(left)) m_leftCol->addWidget(m_cards[name].frame);
+    for (const QString& name : std::as_const(right)) m_rightCol->addWidget(m_cards[name].frame);
     m_leftCol->addStretch(1);
     m_rightCol->addStretch(1);
     for (const QString& name : m_cardOrder) m_cards[name].frame->setVisible(shown.value(name));
@@ -717,6 +758,38 @@ void MainWindow::arrangeCards()
         QSignalBlocker block(m_bothSidesAct);
         m_bothSidesAct->setChecked(both);
     }
+}
+
+void MainWindow::cardsMoved()
+{
+    // The order on the screen is the one to keep (for this layout: both sides, or one column).
+    auto names = [this](QVBoxLayout* col) {
+        QStringList out;
+        for (int i = 0; i < col->count(); ++i)
+            if (QWidget* w = col->itemAt(i)->widget())
+                for (const QString& name : std::as_const(m_cardOrder))
+                    if (m_cards[name].frame == w) out << name;
+        return out;
+    };
+    if (m_s.cardsBothSides) {
+        m_s.cardsLeft = names(m_leftCol);
+        m_s.cardsRight = names(m_rightCol);
+    } else {
+        m_s.cardsOneColumn = names(m_leftCol);
+    }
+    updateStretch();
+    saveSettingsSoon();
+}
+
+QStringList MainWindow::cardsInColumn(bool right) const
+{
+    QStringList out;
+    QVBoxLayout* col = right ? m_rightCol : m_leftCol;
+    for (int i = 0; col && i < col->count(); ++i)
+        if (QWidget* w = col->itemAt(i)->widget())
+            for (const QString& name : m_cardOrder)
+                if (m_cards[name].frame == w && !w->isHidden()) out << name;
+    return out;
 }
 
 void MainWindow::setCardsBothSides(bool on)
@@ -1247,6 +1320,13 @@ void MainWindow::buildUi()
         m_log->setProperty("testId", QStringLiteral("log"));
         b->addWidget(m_log);
     }
+    // Every card can be dragged to another place, in its column or the other one (View > Lock Cards stops that).
+    m_cardMover = new CardMover(this);
+    m_cardMover->addColumn(m_leftCol, m_leftCol->parentWidget(), scroll);
+    m_cardMover->addColumn(m_rightCol, m_rightCol->parentWidget(), rightScroll);
+    for (const QString& name : std::as_const(m_cardOrder)) m_cardMover->addCard(m_cards[name].frame);
+    m_cardMover->setLocked(m_s.lockCards);
+    connect(m_cardMover, &CardMover::moved, this, [this] { cardsMoved(); });
     bl->addWidget(scroll);
 
     auto* right = new QVBoxLayout;

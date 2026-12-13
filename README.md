@@ -77,9 +77,13 @@ the others go to about 10⁻²⁴.
 ## Gallery and Places
 
 The **Gallery** (also Explore > Gallery) holds whole pictures: a spot together with its own colors and effects.
-It comes with 18 famous fractals: the Nebulabrot and the Buddhabrot, Seahorse and Elephant Valley, the Burning
-Ship, the Tricorn, the Douady Rabbit and other Julia sets, Pickover stalks, a Julia sphere and more. **Save to Gallery…** (Ctrl+G) keeps the picture on screen there, first
-in the list; right-click it to rename or remove it.
+It comes with 18 famous fractals in calm, glowing colors: the Nebulabrot and the Buddhabrot, Seahorse, Elephant
+and Scepter Valley, the Triple Spiral, the Burning Ship, the Tricorn, the Douady Rabbit and other Julia sets, and
+spirals a trillion and 10³⁰ times in. **Save to Gallery…** (Ctrl+G) keeps the picture on screen there, first in
+the list; right-click it to rename or remove it.
+
+The cards beside the picture can be dragged to another place, in their column or the other one: pick one up by
+its title. **View > Lock Cards** keeps them where they are.
 
 **Places** holds just spots to explore: opening one keeps the colors you're using. Add… saves the spot on screen.
 
