@@ -186,41 +186,43 @@ QList<Location> galleryPlaces()
     }
     add("The Mandelbrot Set", spot("Whole Set"), look(0));
     add("Seahorse Valley", spot("Seahorse Valley"), look(2));
-    add("Elephant Valley", spot("Elephant Valley"), look(9));
-    {
-        ColorParams c = look(0);
-        c.palette = QStringLiteral("Fire");
-        c.density = 0.8;
-        add("The Burning Ship", spot("Burning Ship: The Ship"), c);
-    }
-    add("The Tricorn", spot("Tricorn"), look(3));
-    add("Douady Rabbit", spot("Julia: Douady Rabbit"), look(9));
-    add("Dragon Julia Set", spot("Julia: Dragon"), look(4));
-    add("Siegel Disk", spot("Julia: Siegel Disk"), look(7));
-    add("San Marco Dragon", spot("Julia: San Marco"), look(8));
-    {
-        ColorParams c = look(0);
-        c.style = int(ColorStyle::OrbitTrap);
-        c.trapShape = int(TrapShape::Cross);
-        c.palette = QStringLiteral("Electric");
-        add("Pickover Stalks", spot("Seahorse Valley"), c);
-    }
-    {
-        ColorParams c = look(4);
-        c.sphereSize = 0.85;
-        c.bloom = 0.5;
-        add("Julia Sphere", spot("Julia: Douady Rabbit"), c);
-    }
-    add("Lavender Moiré", spot("Whole Set"), look(1));
+    // The others in the same calm manner as those two: smooth gradients with few color bands, a soft glow along
+    // the set's edge, and no grain, stripes, traps or moiré. Busy colorings turn into speckle that flickers as
+    // soon as the picture moves.
+    auto soft = [&](const char* palette, double density, const QColor& glow, int scale = 0) {
+        ColorParams c = look(2);   // Nebula Glow
+        c.palette = QString::fromLatin1(palette);
+        c.density = density;
+        c.colorScale = scale;
+        c.edgeColor = glow;
+        c.grain = 0.0;
+        return c;
+    };
+    auto classic = [&](const char* palette, double density) {
+        ColorParams c = look(0);   // Seahorse Classic
+        c.palette = QString::fromLatin1(palette);
+        c.density = density;
+        return c;
+    };
+    add("Elephant Valley", spot("Elephant Valley"), soft("Twilight", 0.5, QColor(0xFB, 0xD3, 0x8D)));
+    add("Triple Spiral", spot("Triple Spiral"), soft("Ice", 0.6, QColor(0xDD, 0xF6, 0xFF)));
+    add("Scepter Valley", spot("Scepter Valley"), soft("Sunset", 0.5, QColor(0xFF, 0xD5, 0x6B)));
+    add("Mini Mandelbrot", spot("Mini Mandelbrot"), soft("Ocean", 0.5, QColor(0xE9, 0xD8, 0xA6)));
+    add("The Burning Ship", spot("Burning Ship: The Ship"), soft("Fire", 0.45, QColor(0xFF, 0xD2, 0x3F)));
+    add("The Tricorn", spot("Tricorn"), classic("Ice", 0.8));
+    add("Douady Rabbit", spot("Julia: Douady Rabbit"), soft("Twilight", 0.6, QColor(0xFB, 0xD3, 0x8D)));
+    add("Dragon Julia Set", spot("Julia: Dragon"), soft("Magma", 0.5, QColor(0xFC, 0xFD, 0xBF)));
+    add("Siegel Disk", spot("Julia: Siegel Disk"), soft("Aurora", 0.5, QColor(0xC2, 0xF9, 0x70)));
+    add("San Marco Dragon", spot("Julia: San Marco"), classic("Gold", 0.8));
     {
         Location l = spot("Whole Set");
         l.fractal.power = 3;
         l.view.cx = BigFloat(0.0, 128);
         add("Multibrot (Power 3)", l, look(2));
     }
-    add("Burning Ship Julia Set", spot("Burning Ship: Julia"), look(4));
-    add("Mini Mandelbrot", spot("Mini Mandelbrot"), look(5));
-    add("Seahorse Spiral, 1e-30", spot("Seahorse Spiral, 1e-30"), look(6));
+    add("Burning Ship Julia Set", spot("Burning Ship: Julia"), soft("Copper", 0.5, QColor(0xFF, 0xF1, 0xE0)));
+    add("Seahorse Spiral, 1e-12", spot("Seahorse Spiral, 1e-12"), soft("Nebula", 0.5, QColor(0xFF, 0xE9, 0xA8), 2));
+    add("Seahorse Spiral, 1e-30", spot("Seahorse Spiral, 1e-30"), soft("Twilight", 1.2, QColor(0xFB, 0xD3, 0x8D), 2));
     return out;
 }
 
