@@ -438,7 +438,7 @@ void GpuEngine::freeFrame(RawFrame& f)
     f.complete = false;
 }
 
-void GpuEngine::startPass(RawFrame& frame, const PassParams& p)
+void GpuEngine::beginFrame(RawFrame& frame, const PassParams& p)
 {
     m_pass = p;
     frame.view = p.view;
@@ -452,34 +452,77 @@ void GpuEngine::startPass(RawFrame& frame, const PassParams& p)
     frame.stats = PassStats();
     frame.gpuMs = 0;
     frame.maxIterations = p.maxIterations;
+    frame.shifted = false;
+    frame.computedPixels = 0;
     ensureFrameTextures(frame, frame.rawW, frame.rawH);
 
     const PassStats zero;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_stats);
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(zero), &zero, GL_DYNAMIC_READ);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    m_passProg = p.wideRange ? m_progX : m_progF;
+}
 
-    // Big tiles for quick views, small ones when every pixel takes long (keeps each slice short, so the screen and
-    // the graphics driver never wait long).
+void GpuEngine::queueTiles(const QList<QRect>& areas)
+{
+    // Tiles of at most kMaxTile on a side: one state slot each, so every slice of work stays short.
     m_groupActive = false;
     m_resume = false;
     m_tileSize = kMaxTile;
     m_tiles.clear();
     QList<QRect> tiles;
-    for (int y = 0; y < frame.rawH; y += m_tileSize)
-        for (int x = 0; x < frame.rawW; x += m_tileSize)
-            tiles << QRect(x, y, std::min(m_tileSize, frame.rawW - x), std::min(m_tileSize, frame.rawH - y));
+    QRect all;
+    m_totalPixels = 0;
+    for (const QRect& a : areas) {
+        if (a.isEmpty()) continue;
+        all |= a;
+        m_totalPixels += qint64(a.width()) * a.height();
+        for (int y = a.top(); y <= a.bottom(); y += m_tileSize)
+            for (int x = a.left(); x <= a.right(); x += m_tileSize)
+                tiles << QRect(x, y, std::min(m_tileSize, a.right() + 1 - x), std::min(m_tileSize, a.bottom() + 1 - y));
+    }
     // The middle first: the eye goes there, and it is where a zoom is aimed.
-    const QPointF mid(frame.rawW / 2.0, frame.rawH / 2.0);
+    const QPointF mid = QRectF(all).center();
     std::stable_sort(tiles.begin(), tiles.end(), [&](const QRect& a, const QRect& b) {
         const QPointF da = QRectF(a).center() - mid, db = QRectF(b).center() - mid;
         return da.x() * da.x() + da.y() * da.y() < db.x() * db.x() + db.y() * db.y();
     });
     for (const QRect& r : tiles) m_tiles.push_back(r);
-    m_totalPixels = qint64(frame.rawW) * frame.rawH;
     m_donePixels = 0;
     m_msPerPixel = -1;
-    m_passProg = p.wideRange ? m_progX : m_progF;
+}
+
+void GpuEngine::startPass(RawFrame& frame, const PassParams& p)
+{
+    beginFrame(frame, p);
+    queueTiles({QRect(0, 0, frame.rawW, frame.rawH)});
+    frame.computedPixels = m_totalPixels;
+}
+
+void GpuEngine::startShiftedPass(RawFrame& frame, const PassParams& p, const RawFrame& from, int dx, int dy)
+{
+    beginFrame(frame, p);
+    const QRect whole(0, 0, frame.rawW, frame.rawH);
+    // Where the old pixels land in the new frame.
+    const QRect kept = whole & whole.translated(-dx, -dy);
+    if (!from.complete || !from.tex0 || from.rawW != frame.rawW || from.rawH != frame.rawH || kept.isEmpty()) {
+        queueTiles({whole});
+        frame.computedPixels = m_totalPixels;
+        return;
+    }
+    for (unsigned i = 0; i < 2; ++i)
+        glCopyImageSubData(i == 0 ? from.tex0 : from.tex1, GL_TEXTURE_2D, 0, kept.x() + dx, kept.y() + dy, 0,
+                           i == 0 ? frame.tex0 : frame.tex1, GL_TEXTURE_2D, 0, kept.x(), kept.y(), 0, kept.width(),
+                           kept.height(), 1);
+    // The uncovered rest: whole rows above or below the kept part, then the columns beside it.
+    QList<QRect> rest;
+    rest << QRect(0, 0, frame.rawW, kept.top())
+         << QRect(0, kept.bottom() + 1, frame.rawW, frame.rawH - 1 - kept.bottom())
+         << QRect(0, kept.top(), kept.left(), kept.height())
+         << QRect(kept.right() + 1, kept.top(), frame.rawW - 1 - kept.right(), kept.height());
+    queueTiles(rest);
+    frame.shifted = true;
+    frame.computedPixels = m_totalPixels;
 }
 
 double GpuEngine::passProgress() const

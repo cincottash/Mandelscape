@@ -79,6 +79,10 @@ public:
     // The iteration limit a finished render asks for (Auto iterations), or 0 when the limit is fine.
     int raisedIterations(const PassStats& s, int maxIt, quint64 pixels, const core::View& v) const;
 
+    // At rest: when the newest picture is less than half a pixel from `v` (the end of a pan), moves `v` onto it, so
+    // the picture is shown pixel for pixel instead of computed again. True if `v` changed.
+    bool snapToPicture(core::View* v) const;
+
     // The deepest the current formula can zoom (power 2: practically unlimited).
     core::FloatExp minimumScale() const;
     // The plane point of a picture pixel at the current view, at full precision.
@@ -121,6 +125,14 @@ private:
     void stopWorker();
     PassParams passParams(const core::View& v, int outW, int outH, int ss, int maxIt) const;
     void afterFullPass(const RawFrame& f);
+    void afterShiftedPass(const RawFrame& f);
+    void retryGlitches(const RawFrame& f, quint64 pixels);
+    // Whether frame f, moved by whole pixels, shows the pass `want` (it differs only in the place and they still
+    // overlap), and by how much: new raw pixel (x, y) = f's (x + *dx, y + *dy).
+    bool shiftFor(const RawFrame& f, const PassParams& want, int* dx, int* dy) const;
+    // One frame's work on a shifted picture. False when the edges would be too slow to keep up (a preview instead).
+    bool shiftStep(const RawFrame& front, const PassParams& want, int dx, int dy, double budgetMs, bool moving,
+                   const QElapsedTimer& timer);
     QImage renderImpl(const core::View& v, int w, int h, int ss, QString* error,
                       const std::function<bool(double)>& progress, RawFrame* keep);
     // Buddhabrot: a counting renderer instead of the escape-time one.
@@ -168,6 +180,8 @@ private:
     PassParams m_activePass;
     int m_activeDivisor = 1;
     int m_activeSS = 1;
+    bool m_activeShift = false;     // the pass in progress is a shifted one (startShiftedPass)
+    long m_reuseFromRefId = 0;      // frames computed with an older reference can't be shifted (another fractal, glitches)
     ColorTarget m_picture;
     double m_msPerPixelFull = -1;   // the measured cost of a full-resolution pixel, for preview sizing
     int m_autoIter = 1000;

@@ -272,6 +272,9 @@ void FractalView::paintGL()
         || std::fabs(m_rotatePending) > 1e-5;
     const bool moving = m_dragging || m_rotating || animating || (now - m_lastChangeNs) < 150'000'000;
     if (!m_paused) m_animTime += dt;
+    // At the end of a pan the picture sits a fraction of a pixel off: the view moves onto it (invisibly), so it shows
+    // pixel for pixel, sharp, instead of being computed again.
+    if (!moving) m_core->snapToPicture(&m_view);
     m_core->setView(m_view);
     m_core->setOutputSize(W, H);
     m_core->setTime(m_animTime);
