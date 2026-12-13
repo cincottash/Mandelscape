@@ -73,6 +73,11 @@ public:
     bool recordZoomTo(const RecordSettings& s, const QString& path, QString* error,
                       const std::function<bool(int, int)>& progress = {});
     void setAutopilot(bool on);
+    // Live recording (Record Zoom's "What's on Screen, Live"): starts with these settings and file, or stops and
+    // keeps the movie. False with the reason in `error` if it couldn't.
+    bool startLiveRecording(const RecordSettings& s, const QString& path, QString* error);
+    bool stopLiveRecording(QString* error = nullptr);
+    bool liveRecording() const;
     void setAnimationPaused(bool on);
     // Settings history (colors and formula): every change can be undone and redone.
     void undo();
@@ -267,6 +272,7 @@ private:
     QMenu* m_galleryMenu = nullptr;
     QAction* m_bothSidesAct = nullptr;
     QAction* m_lockCardsAct = nullptr;
+    QCheckBox* m_lockCardsBox = nullptr;   // the same choice, in the header
     CardMover* m_cardMover = nullptr;
     // ACTIVITY
     QPlainTextEdit* m_log = nullptr;
@@ -274,6 +280,10 @@ private:
     QPushButton* m_backBtn = nullptr;
     QPushButton* m_forwardBtn = nullptr;
     QPushButton* m_autoBtn = nullptr;
+    QPushButton* m_recordBtn = nullptr;   // Record Zoom…, or Stop Recording while the window is recorded live
+    QAction* m_recordAct = nullptr;       // the same in the Explore menu
+    QString m_livePath;                   // the live recording's file (or frames folder)
+    MovieWriter::Format m_liveFormat = MovieWriter::Format::Mp4;
     QPushButton* m_stopBtn = nullptr;
     QAction* m_autoAct = nullptr;
     QAction* m_pauseAct = nullptr;

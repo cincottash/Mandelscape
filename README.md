@@ -70,7 +70,9 @@ step through the views you visited.
 
 **Type** chooses the Mandelbrot set, a Julia set (right-click any point for its Julia set) or the **Buddhabrot**:
 the Mandelbrot set drawn by where its escaping orbits travel, counted on the graphics card and filling in over a
-few seconds, as the three-color **Nebulabrot** or through a palette. **Formula** chooses the classic z² + c, the
+few seconds, as the three-color **Nebulabrot** or through a palette. Zoomed in, it draws its orbits where they
+reach the view and follows them in double precision, so a view a thousand times in fills in within seconds,
+without a pattern of boxes; it zooms to about 5 × 10⁻⁴. **Formula** chooses the classic z² + c, the
 **Burning Ship** or the **Tricorn**; Power raises the exponent. The classic formula at power 2 zooms without limit;
 the others go to about 10⁻²⁴.
 
@@ -83,7 +85,7 @@ spirals a trillion and 10³⁰ times in. **Save to Gallery…** (Ctrl+G) keeps t
 the list; right-click it to rename or remove it.
 
 The cards beside the picture can be dragged to another place, in their column or the other one: pick one up by
-its title. **View > Lock Cards** keeps them where they are.
+its title. **Lock Cards** (at the top of the window, and in the View menu) keeps them where they are.
 
 **Places** holds just spots to explore: opening one keeps the colors you're using. Add… saves the spot on screen.
 
@@ -95,7 +97,9 @@ plus your own, density, offset, color cycling, lighting (angle, height, relief, 
 color or gradient, and effects (hue, saturation, brightness, contrast, gamma, vignette, film grain, **bloom**). The
 **Sphere** card wraps the picture onto a lit ball. Right-click any slider to put it back, click **Reset** on a card
 to put back all of that card's settings, or use **Edit > Reset Colors to Defaults**. Every change can be undone.
-Colors change instantly: only the fractal's shape takes rendering.
+Colors change instantly: only the fractal's shape takes rendering. Where the color bands get finer than a pixel,
+each pixel shows their average instead of a random one of them, so busy areas stay calm instead of turning to
+static that shimmers as the view moves.
 
 **Edit…** beside the palette (or Edit > Edit Palette…) opens the palette editor: drag the color stops along the
 gradient, double-click to add one, Delete to remove it. The picture follows every change. Your palettes are kept
@@ -106,6 +110,7 @@ with your settings, and a saved location carries its palette along.
 **Autopilot ▶** zooms in on its own, forever, steering toward the richest detail near the middle and backing out
 of empty views. Drag to steer it. **❚❚ Pause** (or Space) holds it where it is; **■ Stop** or Escape ends it.
 In the Buddhabrot, which takes seconds per picture, it flies through the Mandelbrot set from the same spot.
+To keep a flight as a movie, use Record Zoom's **What's on Screen, Live** (below).
 
 ## Zoom movies and seamless loops
 
@@ -123,7 +128,13 @@ and more as PNG frames). **Seamless Loop** finds a mini Mandelbrot inside the vi
 into it. The mini copy looks like the whole set, the colors are matched at both ends and the wrap is blended, so
 the movie repeats forever. Movies are made from keyframes (two per halving of the view, each a little larger and
 finer than a frame), so they render several times faster than frame by frame. **Full Quality** computes every
-frame on its own instead, for the sharpest finest detail.
+frame on its own instead, for the sharpest finest detail. The movie is encoded while the next frames are computed,
+and the window stays responsive meanwhile.
+
+**What's on Screen, Live** records the window itself, from the moment you start until **■ Stop Recording** (the
+same button, or Ctrl+M): with **Fly the Autopilot** on, the autopilot's whole flight; off, your own zooming and
+dragging. Nothing is computed twice, so the movie is ready the moment you stop, at the window's size or half of
+it, and it plays in real time.
 
 <br clear="right">
 

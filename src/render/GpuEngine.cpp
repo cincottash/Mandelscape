@@ -143,6 +143,14 @@ bool GpuEngine::init(QString* error)
             const unsigned bc = compile(QStringLiteral("buddha"), head + loadShader(QStringLiteral("buddha.comp")),
                                         GL_COMPUTE_SHADER, &err);
             m_progBuddha = bc ? link({bc}, &err) : 0;
+            if (m_progBuddha) {
+                // Double precision for zoomed views; without it (an unusual driver) single precision is used.
+                QString dErr;
+                const unsigned bd = compile(QStringLiteral("buddha (double)"),
+                                            head + "#define BUDDHA_DOUBLE\n" + loadShader(QStringLiteral("buddha.comp")),
+                                            GL_COMPUTE_SHADER, &dErr);
+                m_progBuddhaD = bd ? link({bd}, &dErr) : 0;
+            }
         }
         if (m_progBuddha) {
             const unsigned v3 = compile(QStringLiteral("fullscreen"), head + vert, GL_VERTEX_SHADER, &err);
@@ -198,11 +206,12 @@ void GpuEngine::release()
 {
     if (!QOpenGLContext::currentContext()) return;
     for (unsigned* p : {&m_progF, &m_progX, &m_progColor, &m_progDisplay, &m_progBloom, &m_progSphere, &m_progResample,
-                        &m_progBuddha, &m_progBuddhaColor})
+                        &m_progBuddha, &m_progBuddhaD, &m_progBuddhaColor})
         if (*p) { glDeleteProgram(*p); *p = 0; }
-    for (unsigned* b : {&m_buddhaHist, &m_buddhaMax})
+    for (unsigned* b : {&m_buddhaHist, &m_buddhaMax, &m_buddhaCells, &m_buddhaTally})
         if (*b) { glDeleteBuffers(1, b); *b = 0; }
     m_buddhaW = m_buddhaH = 0;
+    m_buddhaUseCells = false;
     if (m_mipSampler) { glDeleteSamplers(1, &m_mipSampler); m_mipSampler = 0; }
     freeTarget(m_scratch);
     freeTarget(m_screen);
@@ -333,24 +342,83 @@ void GpuEngine::buddhaReset(int w, int h)
     }
     glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_buddhaMax);
-    const quint32 zeros[4] = {0, 0, 0, 0};
-    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(zeros), zeros, GL_DYNAMIC_COPY);
+    const std::vector<quint32> zeros(kBuddhaStatsWords, 0);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(zeros.size()) * 4, zeros.data(), GL_DYNAMIC_COPY);
+    m_buddhaHits = 0;
+    // The pilot's tally, zeroed; points are drawn evenly until buddhaSetCells() gives a table.
+    const int cells = kBuddhaGrid * kBuddhaGrid;
+    if (!m_buddhaTally) {
+        glGenBuffers(1, &m_buddhaTally);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_buddhaTally);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(cells) * 4, nullptr, GL_DYNAMIC_COPY);
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_buddhaTally);
+    glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+    if (!m_buddhaCells) {
+        glGenBuffers(1, &m_buddhaCells);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_buddhaCells);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(cells) * 16, nullptr, GL_DYNAMIC_DRAW);
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    m_buddhaUseCells = false;
+    m_buddhaPilotBase = 0;
+}
+
+std::vector<quint32> GpuEngine::buddhaPilotTally()
+{
+    std::vector<quint32> out(size_t(kBuddhaGrid) * kBuddhaGrid, 0);
+    if (!m_ready || !m_buddhaTally) return out;
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_buddhaTally);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, GLsizeiptr(out.size()) * 4, out.data());
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    return out;
+}
+
+void GpuEngine::buddhaSetCells(const std::vector<float>& cells)
+{
+    if (!m_ready || !m_buddhaCells) return;
+    m_buddhaUseCells = cells.size() == size_t(kBuddhaGrid) * kBuddhaGrid * 4;
+    if (!m_buddhaUseCells) return;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_buddhaCells);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, GLsizeiptr(cells.size()) * 4, cells.data());
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 
-qint64 GpuEngine::buddhaAccumulate(const BuddhaParams& p, double budgetMs)
+qint64 GpuEngine::buddhaAccumulate(const BuddhaParams& p, double budgetMs, bool pilot)
 {
     if (!m_ready || !m_buddhaHist || p.w != m_buddhaW || p.h != m_buddhaH) return 0;
+    const bool wide = p.wide && m_progBuddhaD;
+    const unsigned prog = wide ? m_progBuddhaD : m_progBuddha;
     const int maxLimit = std::max({p.limits[0], p.limits[1], p.limits[2], 1});
-    // At worst every orbit runs the limit twice: keep one dispatch under the same work cap as the main renderer.
-    const qint64 perDispatch = std::clamp<qint64>(qint64(kWorkCap / 4.0 / (2.0 * maxLimit)) / 64 * 64, 4096, 1 << 22);
-    glUseProgram(m_progBuddha);
-    auto loc = [&](const char* n) { return glGetUniformLocation(m_progBuddha, n); };
+    // At worst every orbit runs the limit twice: keep one dispatch under the same work cap as the main renderer
+    // (an iteration in double precision costs many in single precision)...
+    const qint64 capByWork = std::clamp<qint64>(qint64(kWorkCap / 4.0 / (2.0 * maxLimit) / (wide ? 48.0 : 1.0)) / 64 * 64,
+                                                1024, 1 << 22);
+    // ...and no bigger than fits the time the caller has, from what an orbit took lately (orbits drawn where they
+    // reach a zoomed view are long ones, and double precision is slower: the time is measured, not guessed).
+    double& msPerOrbit = m_buddhaMsPerOrbit[wide ? 1 : 0];
+    auto dispatchSize = [&](double ms) {
+        const double n = msPerOrbit > 0 ? ms / msPerOrbit : 4096.0;
+        return std::clamp<qint64>(qint64(n) / 64 * 64, 1024, capByWork);
+    };
+    glUseProgram(prog);
+    auto loc = [&](const char* n) { return glGetUniformLocation(prog, n); };
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, m_buddhaHist);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, m_buddhaMax);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, m_buddhaCells);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, m_buddhaTally);
     glUniform2i(loc("uSize"), p.w, p.h);
-    glUniform2f(loc("uCenter"), float(p.cx), float(p.cy));
-    glUniform1f(loc("uInvScale"), float(1.0 / p.scale));
+    if (wide) {
+        glUniform2d(loc("uCenter"), p.cx, p.cy);
+        glUniform1d(loc("uInvScale"), 1.0 / p.scale);
+    } else {
+        glUniform2f(loc("uCenter"), float(p.cx), float(p.cy));
+        glUniform1f(loc("uInvScale"), float(1.0 / p.scale));
+    }
+    const int mode = pilot ? 2 : (m_buddhaUseCells ? 1 : 0);
+    glUniform1i(loc("uMode"), mode);
+    glUniform2i(loc("uGrid"), kBuddhaGrid, kBuddhaGrid);
     glUniform2f(loc("uRot"), float(std::cos(-p.angle)), float(std::sin(-p.angle)));
     glUniform3i(loc("uLimits"), p.limits[0], p.limits[1], p.limits[2]);
     glUniform1i(loc("uMaxLimit"), maxLimit);
@@ -364,19 +432,83 @@ qint64 GpuEngine::buddhaAccumulate(const BuddhaParams& p, double budgetMs)
     t.start();
     qint64 done = 0;
     do {
+        const double left = std::max(1.0, budgetMs * 0.8 - double(t.nsecsElapsed()) / 1e6);
+        const qint64 n = dispatchSize(left);
         glUniform1ui(loc("uSeed"), m_buddhaSeed++ * 0x9E3779B9u);
-        glDispatchCompute(GLuint(perDispatch / 64), 1, 1);
+        glUniform1ui(loc("uPilotBase"), m_buddhaPilotBase);
+        QElapsedTimer d;
+        d.start();
+        glDispatchCompute(GLuint(n / 64), 1, 1);
         glFinish();
-        done += perDispatch;
+        const double ms = double(d.nsecsElapsed()) / 1e6;
+        const double per = ms / double(n);
+        msPerOrbit = msPerOrbit < 0 ? per : 0.6 * msPerOrbit + 0.4 * per;
+        if (pilot) m_buddhaPilotBase += quint32(n);
+        done += n;
     } while (t.nsecsElapsed() / 1e6 < budgetMs * 0.8);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
     glUseProgram(0);
+    // The orbit points that landed in the view: read and zeroed every call, so the 32-bit counter never overflows.
+    if (!pilot) {
+        quint32 hits = 0;
+        const quint32 zero = 0;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_buddhaMax);
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 3 * 4, 4, &hits);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 3 * 4, 4, &zero);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        m_buddhaHits += hits;
+    }
     return done;
+}
+
+QVector3D GpuEngine::buddhaNorms(const BuddhaParams& p)
+{
+    // A histogram of the counts on the graphics card (bins of an eighth of a doubling), then the count that only
+    // kTopShare of the lit pixels exceed, per channel. The brightest pixel alone would be a poor scale: a rare
+    // orbit with a large weight can set it, and the brightness would jump whenever one does.
+    constexpr double kTopShare = 0.0005;
+    const quint32 zero = 0;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_buddhaMax);
+    glClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, 8 * 4, 768 * 4, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    glUseProgram(m_progBuddha);
+    auto loc = [&](const char* n) { return glGetUniformLocation(m_progBuddha, n); };
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, m_buddhaHist);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, m_buddhaMax);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, m_buddhaCells);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, m_buddhaTally);
+    glUniform2i(loc("uSize"), p.w, p.h);
+    glUniform1i(loc("uMode"), 3);
+    glDispatchCompute(GLuint((qint64(p.w) * p.h + 63) / 64), 1, 1);
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    glUseProgram(0);
+    std::vector<quint32> bins(768);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_buddhaMax);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 8 * 4, 768 * 4, bins.data());
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    float norm[3] = {1, 1, 1};
+    for (int ch = 0; ch < 3; ++ch) {
+        qint64 lit = 0;
+        for (int b = 0; b < 256; ++b) lit += bins[size_t(ch * 256 + b)];
+        const double above = std::max(1.0, double(lit) * kTopShare);
+        double seen = 0;
+        for (int b = 255; b >= 0; --b) {
+            seen += bins[size_t(ch * 256 + b)];
+            if (seen >= above) {
+                // The top of the bin, twice over: about where the brightest pixel used to set it, so the pictures
+                // keep their look (a few of the brightest pixels are as bright as can be).
+                norm[ch] = float(2.0 * std::exp2((b + 1) / 8.0));
+                break;
+            }
+        }
+    }
+    return QVector3D(norm[0], norm[1], norm[2]);
 }
 
 void GpuEngine::buddhaColorize(const BuddhaParams& p, const core::ColorParams& c, ColorTarget& target)
 {
     if (!m_ready || !m_buddhaHist || p.w != m_buddhaW || p.h != m_buddhaH) return;
+    const QVector3D norms = buddhaNorms(p);
     ensureTarget(target, p.w, p.h);
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
@@ -397,6 +529,9 @@ void GpuEngine::buddhaColorize(const BuddhaParams& p, const core::ColorParams& c
     glUniform1f(loc("uDensity"), float(c.density));
     glUniform1f(loc("uOffset"), float(c.offset));
     glUniform3f(loc("uBg"), float(c.interiorColor.redF()), float(c.interiorColor.greenF()), float(c.interiorColor.blueF()));
+    glUniform1f(loc("uVignette"), float(c.vignette));
+    glUniform1f(loc("uGrain"), float(c.grain));
+    glUniform3f(loc("uNorm"), norms.x(), norms.y(), norms.z());
     glBindVertexArray(m_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
@@ -723,6 +858,9 @@ void GpuEngine::setPalette(const QVector<quint32>& rgba)
     if (!m_ready || rgba.isEmpty()) return;
     glBindTexture(GL_TEXTURE_2D, m_paletteTex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(rgba.size()), 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.constData());
+    // The averaged smaller copies: colorize.frag takes a color averaged over a pixel's width of the palette from them.
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
@@ -790,6 +928,8 @@ void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double
     glUniform1i(loc("uRaw1"), 1);
     glUniform1i(loc("uPalette"), 2);
     glUniform1i(loc("uSS"), raw.ss);
+    glUniform2i(loc("uRawSize"), raw.rawW, raw.rawH);
+    glUniform1i(loc("uFilter"), m_paletteFilter ? 1 : 0);
     if (whole.isEmpty()) whole = QSize(raw.outW, raw.outH);
     glUniform2i(loc("uOutSize"), whole.width(), whole.height());
     glUniform2i(loc("uOrigin"), origin.x(), origin.y());
@@ -944,7 +1084,7 @@ void GpuEngine::endScreen(const core::ColorParams& c)
 }
 
 void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int screenW, int screenH, const QColor& bg,
-                        bool over, double vignette, double grain)
+                        bool over, double vignette, double grain, double opacity)
 {
     if (!m_ready) return;
     glViewport(0, 0, screenW, screenH);
@@ -1016,6 +1156,7 @@ void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int s
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);   // the screen's own alpha stays
     }
     glUniform1f(loc("uFeather"), feather);
+    glUniform1f(loc("uOpacity"), float(std::clamp(opacity, 0.0, 1.0)));
     glBindVertexArray(m_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);

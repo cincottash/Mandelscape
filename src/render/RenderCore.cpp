@@ -16,6 +16,9 @@ namespace render {
 namespace {
 
 constexpr double kWideBelowLog2 = -80.0;   // scales below 2^-80 need the extended-range shader
+// Exports (Save Picture, Record Zoom) work in slices this long between progress reports, so their dialog and the
+// window stay responsive (the work per slice is the same, only the pauses to look at the events are more often).
+constexpr double kExportSliceMs = 40.0;
 constexpr double kShiftLagMs = 100.0;      // while moving, uncovered edges that take longer get a preview instead
 constexpr double kSoftest = 3.0;           // a screen more blurred than this gets a quick picture at once
 constexpr double kMovingFrameMs = 160.0;   // while the view moves, a new picture about six times a second...
@@ -79,6 +82,65 @@ bool headsFor(const core::View& p, const core::View& v)
     double x = 0, y = 0;
     middleIn(p, v, &x, &y);
     return std::fabs(x) < 0.9 && std::fabs(y) < 0.6;
+}
+
+// Whether view v (aspect va: width over height) lies wholly on a picture of view k (aspect ka).
+bool viewInside(const core::View& v, double va, const core::View& k, double ka)
+{
+    const core::ComplexExp c = v.centerOffsetFrom(k.cx, k.cy);
+    const core::FloatExp inv = core::FloatExp(1.0) / k.scale;
+    const double ca = std::cos(-k.angle), sa = std::sin(-k.angle);
+    for (const double x : {-va, va})
+        for (const double y : {-1.0, 1.0}) {
+            const std::complex<double> o = ((c + v.offsetOf(x, y)) * inv).toComplex();
+            const double u = o.real() * ca - o.imag() * sa, w = o.real() * sa + o.imag() * ca;
+            if (!(std::fabs(u) <= ka * 1.001 && std::fabs(w) <= 1.001)) return false;
+        }
+    return true;
+}
+
+// The Buddhabrot's points drawn by importance: from the pilot's tally of how many points each cell's orbits put into
+// the view, an alias table (Vose) that picks cells in proportion to it, and each cell's weight in whole units (the
+// smallest 4) that makes up for it. A share of the draws stays even, so cells the pilot found nothing in are still
+// visited (rarely, with a large weight), and the busiest cells are capped, so no orbit counts hugely more than another.
+std::vector<float> buddhaCells(const std::vector<quint32>& tally)
+{
+    const size_t n = tally.size();
+    double total = 0;
+    for (quint32 t : tally) total += t;
+    if (n == 0 || total <= 0) return {};
+    const double even = 0.4, cap = 64.0 * total / double(n);
+    double capped = 0;
+    for (quint32 t : tally) capped += std::min(double(t), cap);
+    std::vector<double> q(n);
+    double qMax = 0;
+    for (size_t i = 0; i < n; ++i) {
+        q[i] = (1.0 - even) * std::min(double(tally[i]), cap) / capped + even / double(n);
+        qMax = std::max(qMax, q[i]);
+    }
+    std::vector<float> out(n * 4, 0.f);
+    std::vector<double> scaled(n);
+    std::vector<size_t> small, large;
+    for (size_t i = 0; i < n; ++i) {
+        scaled[i] = q[i] * double(n);
+        (scaled[i] < 1.0 ? small : large).push_back(i);
+        out[i * 4 + 1] = float(i);
+        out[i * 4 + 2] = float(4.0 * qMax / q[i]);
+    }
+    while (!small.empty() && !large.empty()) {
+        const size_t s = small.back(), l = large.back();
+        small.pop_back();
+        out[s * 4] = float(scaled[s]);
+        out[s * 4 + 1] = float(l);
+        scaled[l] -= 1.0 - scaled[s];
+        if (scaled[l] < 1.0) {
+            large.pop_back();
+            small.push_back(l);
+        }
+    }
+    for (size_t i : large) out[i * 4] = 1.f;
+    for (size_t i : small) out[i * 4] = 1.f;
+    return out;
 }
 
 bool samePassContent(const PassParams& a, const PassParams& b)
@@ -148,6 +210,7 @@ void RenderCore::setColors(const core::ColorParams& c)
 
 void RenderCore::setView(const core::View& v)
 {
+    m_shownView = v;
     if (!sameView(v, m_view)) {
         m_view = v;
         m_dirty = true;
@@ -167,6 +230,9 @@ void RenderCore::setOutputSize(int w, int h)
 
 core::FloatExp RenderCore::minimumScale() const
 {
+    // The Buddhabrot thins out as it is zoomed: below about 5e-4 so few orbits reach the view that a picture takes
+    // minutes and still shows mostly black.
+    if (m_fractal.buddhabrot()) return core::FloatExp(kBuddhaMinScale);
     if (!m_fractal.deepCapable()) return core::FloatExp(1.0, int64_t(kWideBelowLog2) + 1);
     return core::FloatExp(1.0, -1'999'000);
 }
@@ -497,8 +563,14 @@ bool RenderCore::shiftStep(const RawFrame& front, const PassParams& want, int dx
 
 bool RenderCore::snapToPicture(core::View* v) const
 {
+    if (m_fractal.buddhabrot()) {
+        // The end of an animated zoom lands a hair beside the view the counts are for: move onto them.
+        if (!m_buddhaActive || sameView(*v, m_buddhaAimView) || !nearlySame(m_buddhaAimView, *v, m_h)) return false;
+        *v = m_buddhaAimView;
+        return true;
+    }
     const RawFrame* f = frontFrame();
-    if (!f || m_passActive || m_fractal.buddhabrot() || sameView(*v, f->view)) return false;
+    if (!f || m_passActive || sameView(*v, f->view)) return false;
     if (f->refId < m_reuseFromRefId || f->outW != std::max(1, m_w / f->divisor) || f->outH != std::max(1, m_h / f->divisor))
         return false;
     if (!sameWork(f->pass, passParams(*v, f->outW, f->outH, f->ss, maxIterationsFor(*v))) || !nearlySame(f->view, *v, m_h))
@@ -537,10 +609,40 @@ BuddhaParams RenderCore::buddhaParams(const core::View& v, int w, int h) const
         const core::View h0 = f.home();
         p.boxX = h0.cx.toDouble() - 2.2; p.boxY = h0.cy.toDouble() - 2.2; p.boxW = 4.4; p.boxH = 4.4;
     }
+    // Zoomed in: the orbits in double precision (single precision puts their points on a grid about 1e-7 apart, a
+    // pattern of boxes once a pixel is that small), and the points drawn where their orbits reach the view.
+    // (Double precision is many times slower: only once a pixel is smaller than about 16 steps of single precision.)
+    p.wide = buddhaWide && 2.0 * v.scale.toDouble() / double(std::max(1, h)) < 2e-6;
+    p.importance = buddhaImportance && v.scale.toDouble() < 0.5;
     return p;
 }
 
-bool RenderCore::buddhaStep(double budgetMs)
+core::View RenderCore::buddhaCountView(const core::View& v, int* w, int* h) const
+{
+    // A margin of the same pixels around the view: a picture moved a little (a pan) still fills the screen.
+    const int m = int(std::lround(0.12 * m_h));
+    *w = std::max(1, m_w) + 2 * m;
+    *h = std::max(1, m_h) + 2 * m;
+    core::View c = v;
+    c.scale = v.scale * core::FloatExp(double(*h) / double(std::max(1, m_h)));
+    return c;
+}
+
+void RenderCore::buddhaPilotStep(const BuddhaParams& p, double budgetMs)
+{
+    // About 8 orbits a cell; more where the view is so small that they found little.
+    const qint64 round = qint64(GpuEngine::kBuddhaGrid) * GpuEngine::kBuddhaGrid * 8;
+    m_buddhaPilotOrbits += m_gpu.buddhaAccumulate(p, budgetMs, true);
+    if (m_buddhaPilotOrbits < round) return;
+    const std::vector<quint32> tally = m_gpu.buddhaPilotTally();
+    double total = 0;
+    for (quint32 t : tally) total += t;
+    if (total < 4000 && m_buddhaPilotOrbits < 4 * round) return;
+    m_gpu.buddhaSetCells(buddhaCells(tally));   // nothing found at all: evenly
+    m_buddhaPilot = false;
+}
+
+bool RenderCore::buddhaStep(double budgetMs, bool moving)
 {
     if (m_colors.palette != m_paletteName || core::paletteRevision() != m_paletteRevision) {
         m_gpu.setPalette(core::paletteByName(m_colors.palette).sample(1024));
@@ -548,29 +650,71 @@ bool RenderCore::buddhaStep(double budgetMs)
         m_paletteRevision = core::paletteRevision();
         m_colorsDirty = true;
     }
-    const BuddhaParams p = buddhaParams(m_view, m_w, m_h);
-    if (!m_buddhaActive || !(p == m_buddhaKey)) {
-        // A new view or new limits: count afresh.
-        m_gpu.buddhaReset(p.w, p.h);
-        m_buddhaKey = p;
+    int cw = 0, ch = 0;
+    const core::View cv = buddhaCountView(m_view, &cw, &ch);
+    const BuddhaParams want = buddhaParams(cv, cw, ch);
+    const double aspect = double(std::max(1, m_w)) / double(std::max(1, m_h));
+    // The counts go on while they still show the view: while it moves, as long as the view is on their picture and
+    // not zoomed far past it (a picture is never thrown away for a slightly different one); at rest, when the view
+    // is theirs to the last bits. Counting afresh at every move would show nothing but the first few orbits.
+    bool restart = !m_buddhaActive || !want.sameButView(m_buddhaKey);
+    if (!restart && !(want == m_buddhaKey)) {
+        if (moving) {
+            const double r = (m_buddhaAimView.scale / m_view.scale).toDouble();
+            restart = !(r > 0.6 && r < 2.0) || want.wide != m_buddhaKey.wide
+                      || !viewInside(m_view, aspect, m_buddhaKeyView, double(cw) / double(ch));
+        } else {
+            restart = !nearlySame(m_buddhaAimView, m_view, m_h);
+        }
+    }
+    if (restart) {
+        m_gpu.buddhaReset(want.w, want.h);
+        m_buddhaKey = want;
+        m_buddhaKeyView = cv;
+        m_buddhaAimView = m_view;
         m_buddhaSamples = 0;
         m_buddhaActive = true;
+        m_buddhaShown = false;
+        m_buddhaPilot = want.importance;
+        m_buddhaPilotOrbits = 0;
+        m_buddhaClock.start();
     }
-    const bool more = m_buddhaSamples < buddhaTarget(p.w, p.h);
-    if (more) {
-        m_buddhaSamples += m_gpu.buddhaAccumulate(p, budgetMs * 0.85);
-        m_colorsDirty = true;
+    auto done = [&] {
+        return buddhaProgress(m_buddhaSamples, m_gpu.buddhaHits(), m_buddhaKey.w, m_buddhaKey.h, qint64(m_w) * m_h) >= 1.0;
+    };
+    bool counted = false;
+    if (m_buddhaPilot) {
+        buddhaPilotStep(m_buddhaKey, budgetMs * 0.85);
+    } else if (!done()) {
+        m_buddhaSamples += m_gpu.buddhaAccumulate(m_buddhaKey, budgetMs * 0.85);
+        counted = true;
     }
-    if (m_colorsDirty) {
-        m_gpu.buddhaColorize(p, m_colors, m_picture);
-        m_picture.view = m_view;
+    // New counts replace the picture on the screen once they are worth looking at: at once when that picture doesn't
+    // show the view (another fractal, or the view moved off it), else after a short while. Until then the old one
+    // stays, moved onto the view; then it stays underneath, for the parts the new one doesn't reach.
+    if (!m_buddhaShown && !m_buddhaPilot && m_buddhaSamples > 0) {
+        const bool oldShows = std::min(layerScore(m_picture), layerScore(m_under)) < 1e10;   // one covers the screen
+        // Worth looking at: about 60 orbit points a pixel (fewer show as grain, and darker, since the brightest few
+        // pixels are mostly chance then).
+        const double hitsPerPixel = double(m_gpu.buddhaHits()) / (double(m_buddhaKey.w) * double(m_buddhaKey.h));
+        if (!oldShows || hitsPerPixel >= 60.0 || m_buddhaClock.elapsed() >= 2500 || done()) {
+            makeRoomForPicture();
+            m_buddhaShown = true;
+            m_colorsDirty = true;
+        }
+    }
+    // The counts shown again a few times a second while they grow (each time is a pass over every pixel), at once
+    // for new colors, and once more when they are done.
+    if (m_buddhaShown && (m_colorsDirty || (counted && (!m_buddhaColorClock.isValid() || m_buddhaColorClock.elapsed() >= 90 || done())))) {
+        m_gpu.buddhaColorize(m_buddhaKey, pictureColors(), m_picture);
+        m_picture.view = m_buddhaKeyView;
         m_picture.divisor = 1;
         m_picture.mips = false;
-        m_under.valid = false;
         m_colorsDirty = false;
         m_stale = false;
+        m_buddhaColorClock.start();
     }
-    m_passActive = m_buddhaSamples < buddhaTarget(p.w, p.h);
+    m_passActive = m_buddhaPilot || !done() || !m_buddhaShown;
     m_dirty = false;
     return m_passActive;
 }
@@ -587,16 +731,26 @@ QImage RenderCore::renderBuddha(const core::View& v, int w, int h, QString* erro
     const BuddhaParams p = buddhaParams(v, w, h);
     m_gpu.buddhaReset(w, h);
     m_buddhaActive = false;   // the counts now belong to this picture: the window starts again afterwards
-    const qint64 target = buddhaTarget(w, h);
-    qint64 done = 0;
-    while (done < target) {
-        done += m_gpu.buddhaAccumulate(p, 120.0);
-        if (progress && !progress(std::min(1.0, double(done) / double(target)))) {
-            if (error) *error = T("Cancelled.");
-            m_colorsDirty = true;
-            return {};
-        }
+    auto cancelled = [&] {
+        if (error) *error = T("Cancelled.");
+        m_colorsDirty = true;
+        return QImage();
+    };
+    // The pilot first (the first few percent of the progress), then the counting.
+    m_buddhaPilot = p.importance;
+    m_buddhaPilotOrbits = 0;
+    while (m_buddhaPilot) {
+        buddhaPilotStep(p, kExportSliceMs);
+        if (progress && !progress(0.0)) return cancelled();
     }
+    qint64 done = 0;
+    for (;;) {
+        const double part = buddhaProgress(done, m_gpu.buddhaHits(), w, h);
+        if (progress && !progress(std::min(1.0, part))) return cancelled();
+        if (part >= 1.0) break;
+        done += m_gpu.buddhaAccumulate(p, kExportSliceMs);
+    }
+    lastBuddhaHitsPerPixel = double(m_gpu.buddhaHits()) / (double(w) * h);
     ColorTarget t;
     m_gpu.buddhaColorize(p, m_colors, t);
     QImage img = m_gpu.readTarget(t);
@@ -609,7 +763,7 @@ QImage RenderCore::renderBuddha(const core::View& v, int w, int h, QString* erro
 bool RenderCore::step(double budgetMs, bool moving)
 {
     if (!m_gpu.ready()) return false;
-    if (m_fractal.buddhabrot()) return buddhaStep(budgetMs);
+    if (m_fractal.buddhabrot()) return buddhaStep(budgetMs, moving);
     m_buddhaActive = false;
     QElapsedTimer timer;
     timer.start();
@@ -673,12 +827,15 @@ bool RenderCore::step(double budgetMs, bool moving)
     // while the view moves the screen is never replaced by something blurrier than it shows already: the next
     // picture is the sharpest one that still arrives in time, and it stays in work while the view moves on.
     const int quick = divisorWithin(budgetMs * 0.7);   // done within this screen refresh
+    // How well the pictures show where the view is heading, and the screen now: a quick coarse picture is only worth
+    // it when the screen has nothing decent (a big zoom at once still shows the picture it started from, sharp).
     const double shown = frontCurrent ? double(frontDiv) : std::min(blurOf(m_picture), blurOf(m_under));
+    const double onScreen = std::min(blurOf(m_picture, &m_shownView), blurOf(m_under, &m_shownView));
     int wantDiv = 0, wantSS = 1;
     bool cover = false;
     if (moving) {
         if (!(frontCurrent && frontDiv == 1)) {
-            if (shown > kSoftest && quick * 1.5 <= shown) {
+            if (shown > kSoftest && onScreen > kSoftest && quick * 1.5 <= shown) {
                 wantDiv = quick;   // nothing decent on the screen (a jump): something at once
             } else {
                 const int steady = divisorWithin(kMovingFrameMs);
@@ -775,19 +932,44 @@ bool RenderCore::step(double budgetMs, bool moving)
 
 void RenderCore::showFrame(const RawFrame& f)
 {
-    // The picture before stays underneath: where the new one doesn't reach (it was aimed ahead of a zoom, or the
-    // view turned), the old one still shows. Old colors are no use there.
-    std::swap(m_picture, m_under);
-    if (m_colorsDirty || m_colors.cycleSpeed != 0.0 || m_stale) m_under.valid = false;
+    makeRoomForPicture();
     m_gpu.colorize(f, pictureColors(), m_time, m_picture);
     m_colorsDirty = false;
     m_stale = false;
 }
 
+double RenderCore::layerScore(const ColorTarget& t) const
+{
+    if (!t.valid || t.fixed || m_stale || t.h < 1) return 1e12;
+    // A picture that covers the whole screen beats one that doesn't, whatever their sharpness: the screen shows the
+    // background where neither reaches.
+    const double aspect = double(std::max(1, m_w)) / double(std::max(1, m_h));
+    const bool covers = viewInside(m_shownView, aspect, t.view, double(t.w) / double(t.h));
+    return (covers ? 0.0 : 1e10) + std::min(blurOf(t, &m_shownView), 1e9);
+}
+
+void RenderCore::makeRoomForPicture()
+{
+    // The new picture goes on top. Of the two kept, the one that shows the screen better stays underneath, in its
+    // slightly older colors if they cycle or just changed: where the new one doesn't reach (it was aimed ahead of a
+    // zoom, or the view turned) the rim then shows the fractal, not a dark frame. Two pictures aimed ahead of a fast
+    // zoom one after the other must not push out the one that still covers the screen. Another fractal's is no use.
+    if (!(m_under.valid && layerScore(m_under) < layerScore(m_picture))) std::swap(m_picture, m_under);
+    if (m_stale) m_under.valid = false;
+    m_topSince.start();
+}
+
+double RenderCore::topOpacity() const
+{
+    constexpr double kFadeMs = 300.0;
+    if (!m_fractal.buddhabrot() || !m_under.valid || !m_picture.valid || !m_topSince.isValid()) return 1.0;
+    return std::min(1.0, double(m_topSince.elapsed()) / kFadeMs);
+}
+
 void RenderCore::recolor(const RawFrame& f)
 {
     m_gpu.colorize(f, pictureColors(), m_time, m_picture);
-    m_under.valid = false;
+    if (m_stale) m_under.valid = false;
     m_colorsDirty = false;
 }
 
@@ -806,22 +988,36 @@ core::ColorParams RenderCore::pictureColors() const
 
 bool RenderCore::screenEffects() const
 {
-    return !m_fractal.buddhabrot() && !m_picture.fixed && m_colors.sphereSize <= 0;
+    return !m_picture.fixed && m_colors.sphereSize <= 0;
 }
 
 bool RenderCore::pictureWithEffects(ColorTarget& into)
 {
+    if (m_fractal.buddhabrot()) {
+        if (!m_buddhaActive || !m_buddhaShown) return false;
+        m_gpu.buddhaColorize(m_buddhaKey, m_colors, into);
+        into.view = m_buddhaKeyView;
+        return true;
+    }
     const RawFrame* f = frontFrame();
-    if (!f || m_fractal.buddhabrot()) return false;
+    if (!f) return false;
     m_gpu.colorize(*f, m_colors, m_time, into);
     return true;
+}
+
+int RenderCore::pictureMargin() const
+{
+    if (!m_fractal.buddhabrot() || !m_picture.valid) return 0;
+    return std::max(0, (m_picture.h - m_h) / 2);
 }
 
 double RenderCore::blurOf(const ColorTarget& t, const core::View* shownView) const
 {
     const core::View& v = shownView ? *shownView : m_view;
     if (!t.valid || t.fixed || m_stale || t.h < 1) return 1e9;
-    const double r = (t.view.scale / v.scale).toDouble();   // over 1: the picture is magnified
+    // Over 1: the picture is magnified. (A full-resolution picture may have more rows than the screen: the
+    // Buddhabrot's margin.)
+    const double r = (t.view.scale / v.scale).toDouble() * (t.divisor == 1 ? double(std::max(1, m_h)) / double(t.h) : 1.0);
     if (!(r > 0.25 && r < 64.0)) return 1e9;
     // The middle of the view must lie on the picture.
     const core::ComplexExp d = v.centerOffsetFrom(t.view.cx, t.view.cy) * (core::FloatExp(1.0) / t.view.scale);
@@ -862,7 +1058,8 @@ CoreStatus RenderCore::status() const
     s.refining = m_passActive;
     s.progress = m_passActive ? m_gpu.passProgress() : 1.0;
     if (m_fractal.buddhabrot()) {
-        s.progress = std::min(1.0, double(m_buddhaSamples) / double(std::max<qint64>(1, buddhaTarget(m_w, m_h))));
+        s.progress = m_buddhaActive ? std::min(1.0, buddhaProgress(m_buddhaSamples, m_gpu.buddhaHits(), m_buddhaKey.w,
+                                                                   m_buddhaKey.h, qint64(m_w) * m_h)) : 0.0;
         s.waiting = false;
         s.wideRange = false;
     }
@@ -946,7 +1143,7 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
         const int pw = std::max(16, std::min(w, 320)), ph = std::max(16, int(std::lround(double(h) * pw / w)));
         for (int raise = 0; raise < 6; ++raise) {
             m_gpu.startPass(frame, passParams(v, pw, ph, 1, maxIt));
-            while (!m_gpu.continuePass(frame, 150.0)) {
+            while (!m_gpu.continuePass(frame, kExportSliceMs)) {
                 if (progress && !progress(0.0)) {
                     m_gpu.freeFrame(frame);
                     if (error) *error = T("Cancelled.");
@@ -987,7 +1184,7 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
             for (int attempt = 0; attempt < 3; ++attempt) {
                 const PassParams p = passParams(pv, pw, ph, ss, maxIt);
                 m_gpu.startPass(frame, p);
-                while (!m_gpu.continuePass(frame, 150.0)) {
+                while (!m_gpu.continuePass(frame, kExportSliceMs)) {
                     const double done = (double(donePixels) + m_gpu.passProgress() * pw * ph) / double(totalPixels);
                     if (progress && !progress(done)) {
                         cancelled = true;

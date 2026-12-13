@@ -666,6 +666,27 @@
   {"en": "Zenburn", "es": "Zenburn"},
   {"en": "Dark Themes", "es": "Temas oscuros"},
   {"en": "Fractal Themes", "es": "Temas fractales"},
-  {"en": "Light Themes", "es": "Temas claros"}
+  {"en": "Light Themes", "es": "Temas claros"},
+  {"en": "A zoom movie is computed frame by frame from the whole set into the picture on screen, so zoom to where it should end before opening this. A live recording keeps what the window shows, from now until Stop Recording: the autopilot's flight, or your own zooming and dragging. Every other setting is ready as it is.", "es": "Una película de zoom se calcula cuadro a cuadro desde el conjunto entero hasta la imagen en pantalla, así que acércate a donde debe terminar antes de abrir esto. Una grabación en vivo guarda lo que muestra la ventana, desde ahora hasta Detener grabación: el vuelo del piloto automático, o tu propio zoom y arrastre. Todo lo demás ya está listo tal como está."},
+  {"en": "What's on Screen, Live", "es": "Lo que hay en pantalla, en vivo"},
+  {"en": "Records the window as it is, from now until Stop Recording: nothing is computed twice, so the movie is ready the moment it stops.", "es": "Graba la ventana tal como está, desde ahora hasta Detener grabación: nada se calcula dos veces, así que la película está lista en cuanto se detiene."},
+  {"en": "Fly the Autopilot", "es": "Volar con el piloto automático"},
+  {"en": "Starts the autopilot with the recording: it zooms in on its own, steering toward the richest detail. Off, the recording keeps whatever you do.", "es": "Inicia el piloto automático con la grabación: se acerca por sí solo, rumbo al detalle más rico. Desactivado, la grabación guarda lo que hagas tú."},
+  {"en": "Half Size (%1 × %2)", "es": "Mitad de tamaño (%1 × %2)"},
+  {"en": "Records until Stop Recording, %1 frames a second", "es": "Graba hasta Detener grabación, %1 cuadros por segundo"},
+  {"en": "the movie is ready the moment it stops", "es": "la película está lista en cuanto se detiene"},
+  {"en": "MP4 works up to 4096 × 2304; choose Half Size or PNG Frames.", "es": "MP4 llega hasta 4096 × 2304; elige Mitad de tamaño o Cuadros PNG."},
+  {"en": "Start Recording…", "es": "Empezar a grabar…"},
+  {"en": "Stop Recording", "es": "Detener grabación"},
+  {"en": "■ Stop Recording", "es": "■ Detener grabación"},
+  {"en": "● Recording %1:%2", "es": "● Grabando %1:%2"},
+  {"en": "Ends the recording and keeps the movie (Ctrl+M).", "es": "Termina la grabación y guarda la película (Ctrl+M)."},
+  {"en": "Makes a movie of a zoom into this view or a seamless loop, or records the window live, the autopilot's flight included (Ctrl+M).", "es": "Hace una película de un zoom hacia esta vista o un bucle sin cortes, o graba la ventana en vivo, con el vuelo del piloto automático incluido (Ctrl+M)."},
+  {"en": "Recording the window to %1 (%2 × %3, %4 frames a second) until Stop Recording.", "es": "Grabando la ventana en %1 (%2 × %3, %4 cuadros por segundo) hasta Detener grabación."},
+  {"en": "Saved a %1-second recording to %2.", "es": "Se guardó una grabación de %1 segundos en %2."},
+  {"en": "Recording needs the graphics card renderer.", "es": "La grabación necesita el dibujo con la tarjeta gráfica."},
+  {"en": "The recording couldn't start: %1", "es": "La grabación no pudo empezar: %1"},
+  {"en": "The recording failed: %1", "es": "La grabación falló: %1"},
+  {"en": "The Buddhabrot can zoom to about 5e-4: deeper, so few orbits reach the view that the picture stays mostly black.", "es": "El Buddhabrot puede acercarse hasta unos 5e-4: más adentro llegan tan pocas órbitas a la vista que la imagen queda casi negra."}
  ]
 }
