@@ -272,6 +272,9 @@ private:
     // The slowest a pixel-iteration was seen to take lately (ms), fading: sizes each round of dispatches so it takes
     // about the time the caller has, and the screen keeps its 60 pictures a second while a slow picture is computed.
     double m_msPerWork = -1;
+    // How much of the estimated work a round gets (1 = all): cut when a round ran longer than the time it was given
+    // (the estimate was too low for those pixels), raised again as rounds leave time over.
+    double m_roundShare = 1.0;
 };
 
 }  // namespace render

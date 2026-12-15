@@ -743,8 +743,12 @@ int GpuEngine::iterationsPerDispatch(long long groupPixels, double sliceMs) cons
     double perPixel = kWorkCap / pixels;
     // ...and no more than fits the time the caller has for this round, so the screen is never held up: unfinished
     // pixels go on in the next round. Until this card's speed is known, a small round.
-    if (sliceMs > 0) perPixel = std::min(perPixel, m_msPerWork > 0 ? sliceMs / (m_msPerWork * pixels) : 1000.0);
-    return int(std::min(double(std::max(m_pass.maxIterations, 1)), std::max(250.0, perPixel)));
+    if (sliceMs > 0) perPixel = std::min(perPixel, m_msPerWork > 0 ? m_roundShare * sliceMs / (m_msPerWork * pixels) : 1000.0);
+    // At least 250 iterations a round (fewer would be mostly the cost of asking), less only where rounds of 250 ran
+    // over their time: inside pixels all run the whole budget, and the border phases keep the card busier than
+    // their number of pixels says.
+    const double least = std::max(40.0, 250.0 * m_roundShare);
+    return int(std::min(double(std::max(m_pass.maxIterations, 1)), std::max(least, perPixel)));
 }
 
 bool GpuEngine::continuePass(RawFrame& frame, double budgetMs)
@@ -806,6 +810,10 @@ bool GpuEngine::continuePass(RawFrame& frame, double budgetMs)
         glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, offsetof(PassStats, unfinished), sizeof(unfinished), &unfinished);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         const double roundMs = double(t.nsecsElapsed()) / 1e6;
+        // A round that ran well over its time: the next ones get proportionally less. Rounds with time to spare
+        // win it back a step at a time.
+        if (roundMs > 1.4 * sliceMs && roundMs > 3.0) m_roundShare = std::max(0.05, m_roundShare * sliceMs / roundMs);
+        else if (roundMs < 0.7 * sliceMs) m_roundShare = std::min(1.0, m_roundShare * 1.2);
         frame.gpuMs += roundMs;
         ++frame.rounds;
         frame.worstRoundMs = std::max(frame.worstRoundMs, roundMs);
