@@ -187,6 +187,7 @@ private:
     double m_rotateStartAngle = 0;
     bool m_pickMode = false;
     qint64 m_pointerMovedNs = 0;  // when the pointer last moved over the picture
+    QPointF m_anchor;             // where pictures are computed ahead around (view units)
     QTimer m_anchorTimer;         // a redraw once it has rested (the pictures computed ahead follow it)
 
     // Status

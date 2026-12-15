@@ -107,6 +107,7 @@ struct ColorTarget {
 struct ScreenLook {
     double hue = 0, saturation = 1, brightness = 0, contrast = 1, gamma = 1;
     double vignette = 0, grain = 0;
+    bool sharpen = false;         // a magnified picture is sharpened (no halos), the more the more it is magnified
 };
 
 // How colorize() leaves a picture.

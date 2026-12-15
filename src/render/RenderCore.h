@@ -61,8 +61,10 @@ struct ZoomOptions {
     bool history = true;
     // A new picture fades in over the ones that show the view already, instead of replacing them at once.
     bool fade = true;
+    // A picture shown magnified (a zoom that ran ahead of everything computed) is sharpened meanwhile.
+    bool sharpen = true;
 
-    static ZoomOptions classic() { return {false, 0, false, false, false}; }
+    static ZoomOptions classic() { return {false, 0, false, false, false, false}; }
 };
 
 class RenderCore {

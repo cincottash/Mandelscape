@@ -514,6 +514,17 @@ void MainWindow::buildMenus()
         applyZooming();
         saveSettingsSoon();
     });
+    m_zoomSharpenAct = zooming->addAction(T("Sharpen While Zooming"));
+    m_zoomSharpenAct->setToolTip(T("When a zoom runs ahead of everything computed, the picture is shown stretched "
+                                   "for a moment: this sharpens it meanwhile, so edges stay crisp. No detail is "
+                                   "added; the real picture replaces it as soon as it is made."));
+    m_zoomSharpenAct->setCheckable(true);
+    m_zoomSharpenAct->setChecked(m_s.zoomSharpen);
+    connect(m_zoomSharpenAct, &QAction::toggled, this, [this](bool on) {
+        m_s.zoomSharpen = on;
+        applyZooming();
+        saveSettingsSoon();
+    });
     m_viewMenu->addSeparator();
     m_bothSidesAct = m_viewMenu->addAction(T("Cards on Both Sides"));
     m_bothSidesAct->setCheckable(true);
@@ -2302,6 +2313,7 @@ void MainWindow::syncZoomingMenu()
     if (m_zoomingGroup)
         for (QAction* a : m_zoomingGroup->actions()) a->setChecked(a->data().toInt() == m_s.zooming);
     if (m_zoomFadeAct) m_zoomFadeAct->setChecked(m_s.zoomFade);
+    if (m_zoomSharpenAct) m_zoomSharpenAct->setChecked(m_s.zoomSharpen);
     applyZooming();
 }
 
@@ -2315,9 +2327,11 @@ void MainWindow::applyZooming()
         o.aheadLevels = std::clamp(m_s.zooming - 1, 0, 3);
         o.behind = m_s.zooming >= 2;
         o.fade = m_s.zoomFade;
+        o.sharpen = m_s.zoomSharpen;
     }
     m_view->setZoomOptions(o);
     if (m_zoomFadeAct) m_zoomFadeAct->setEnabled(m_s.zooming >= 1);
+    if (m_zoomSharpenAct) m_zoomSharpenAct->setEnabled(m_s.zooming >= 1);
 }
 
 bool MainWindow::liveRecording() const { return m_view && m_view->liveRecording(); }

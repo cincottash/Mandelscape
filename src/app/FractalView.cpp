@@ -332,9 +332,13 @@ void FractalView::paintGL()
     m_core->setTime(m_animTime);
     // Where a zoom would go: under the pointer, once it has rested there a moment (the pictures computed ahead are
     // around that point; following every move of the pointer would never finish one).
+    // (...and not for a small move either: a zoom a little beside the anchor is still covered almost to the rim.)
     if (underMouse() && !m_dragging && !m_rotating && now - m_pointerMovedNs > 250'000'000) {
         const QPointF q = toViewUnits(m_lastMouse);
-        m_core->setAnchor(q.x(), q.y());
+        if (std::hypot(q.x() - m_anchor.x(), q.y() - m_anchor.y()) > 0.12) {
+            m_anchor = q;
+            m_core->setAnchor(q.x(), q.y());
+        }
     }
     const bool more = m_core->step(moving ? 8.0 : 22.0, moving);
     f->glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
@@ -349,7 +353,7 @@ void FractalView::paintGL()
         m_framesCounted = 0;
         m_fpsWindowStart = now;
     }
-    m_busy = more || moving;
+    m_busy = more || moving || fading;
     emit frameDone();
     if (more || moving || fading) update();
     else m_fps = 0;

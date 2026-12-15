@@ -309,6 +309,7 @@ private:
     QActionGroup* m_aaGroup = nullptr;
     QActionGroup* m_zoomingGroup = nullptr;   // View > Zooming
     QAction* m_zoomFadeAct = nullptr;
+    QAction* m_zoomSharpenAct = nullptr;
     QAction* m_backAct = nullptr;
     QAction* m_forwardAct = nullptr;
     QHash<int, bool> m_effectsDefault;

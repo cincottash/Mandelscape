@@ -1160,6 +1160,8 @@ void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int s
     glUniform1i(loc("uOver"), over ? 1 : 0);
     glUniform1i(loc("uSharp"), sharp ? 1 : 0);
     glUniform1i(loc("uBox"), box);
+    // Twice magnified and more: the full strength.
+    glUniform1f(loc("uSharpen"), look.sharpen && sharp ? float(std::clamp((1.0 / std::max(density, 1e-6) - 1.0) * 0.9, 0.0, 0.9)) : 0.f);
     glUniform1f(loc("uVignette"), float(look.vignette));
     glUniform1f(loc("uGrain"), float(look.grain));
     glUniform1f(loc("uHue"), float(look.hue * M_PI / 180.0));

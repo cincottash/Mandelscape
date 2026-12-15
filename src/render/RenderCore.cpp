@@ -1209,7 +1209,9 @@ void RenderCore::makeRoomForPicture(const core::View* incoming)
             }
         }
     }
-    m_topSince.start();
+    // The new one fades in over the others, unless they have other colors than it (new colors show at once).
+    if (m_colorsDirty || m_colors.cycleSpeed != 0.0) m_topSince.invalidate();
+    else m_topSince.start();
 }
 
 double RenderCore::topOpacity() const
@@ -1233,6 +1235,7 @@ ScreenLook RenderCore::lookFor(const ColorTarget& t) const
 {
     ScreenLook l;
     if (t.fixed || m_colors.sphereSize > 0) return l;   // a ball carries everything itself
+    l.sharpen = m_zoom.sharpen && t.divisor == 1 && !m_fractal.buddhabrot();   // (not coarse previews or counted noise)
     l.vignette = m_colors.vignette;
     l.grain = m_colors.grain;
     if (t.plain) {

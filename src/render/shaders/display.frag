@@ -30,6 +30,9 @@ uniform float uGamma;
 // Over 1: the picture is drawn exactly uBox times smaller, pixel on pixel (a picture at rest, kept at its samples'
 // resolution): each screen pixel is the plain average of its uBox x uBox samples, as colorize.frag averages them.
 uniform int uBox;
+// A magnified picture sharpened: each pixel pushed away from the average of its four neighbors, and held within
+// their range so no halos appear. No detail is added; edges only read as crisper until the real picture arrives.
+uniform float uSharpen;      // 0 off; grows with the magnification
 
 float hash(vec2 p)
 {
@@ -88,6 +91,13 @@ void main()
         col /= float(uBox * uBox);
     } else {
         col = uSharp != 0 ? catmullRom(ip) : texture(uImage, uv).rgb;
+        if (uSharp != 0 && uSharpen > 0.0) {
+            vec2 px1 = 1.0 / uImageSize;
+            vec3 a = textureLod(uImage, uv + vec2(px1.x, 0.0), 0.0).rgb, b = textureLod(uImage, uv - vec2(px1.x, 0.0), 0.0).rgb;
+            vec3 c = textureLod(uImage, uv + vec2(0.0, px1.y), 0.0).rgb, d = textureLod(uImage, uv - vec2(0.0, px1.y), 0.0).rgb;
+            vec3 lo = min(min(min(a, b), min(c, d)), col), hi = max(max(max(a, b), max(c, d)), col);
+            col = clamp(col + uSharpen * (col - 0.25 * (a + b + c + d)), lo, hi);
+        }
     }
     // Hue, saturation, contrast and brightness, gamma: colorize.frag's steps, in its order.
     if (uHue != 0.0) {

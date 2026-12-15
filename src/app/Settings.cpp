@@ -30,6 +30,7 @@ void fields(Settings& s, F&& f)
     f("zoom_speed_pct", s.zoomSpeedPct);
     f("zooming", s.zooming);
     f("zoom_fade", s.zoomFade);
+    f("zoom_sharpen", s.zoomSharpen);
     f("session", s.session);
     f("last_folder", s.lastFolder);
     f("custom_palettes", s.customPalettes);
@@ -103,5 +104,6 @@ void Settings::resetView()
     zoomSpeedPct = d.zoomSpeedPct;
     zooming = d.zooming;
     zoomFade = d.zoomFade;
+    zoomSharpen = d.zoomSharpen;
     geometry.clear();
 }

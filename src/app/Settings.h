@@ -33,6 +33,7 @@ struct Settings {
     // 0 classic (nothing), 1 the anti-aliasing samples kept, 2..4 that and pictures 1..3 levels ahead.
     int zooming = 3;
     bool zoomFade = true;             // new pictures fade in
+    bool zoomSharpen = true;          // a picture shown magnified is sharpened meanwhile
 
     // The last session, restored at start
     QJsonObject session;              // a location (view, formula, colors)
