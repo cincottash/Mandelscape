@@ -14,6 +14,7 @@ uniform vec3 uBackground;
 uniform int uOver;           // 1: drawn over what is there already
 uniform int uSharp;          // 1: the picture is magnified
 uniform float uFeather;      // drawn over another picture without covering the screen: its rim fades out (share of its height)
+uniform float uOpacity;      // drawn over another picture: how much of it shows (a new picture fading in)
 // The vignette and the grain belong to the screen, not to a picture: a picture shown moved or zoomed would carry
 // its darkened corners and its grain along (a dim frame growing across the screen during a zoom). The same formulas
 // as colorize.frag, which puts them into saved pictures.
@@ -80,5 +81,6 @@ void main()
         vec2 rim = min(uv, 1.0 - uv) * vec2(uImageSize.x / uImageSize.y, 1.0);
         alpha = smoothstep(0.0, uFeather, min(rim.x, rim.y));
     }
+    if (uOver != 0) alpha *= uOpacity;
     fragColor = vec4(clamp(col, 0.0, 1.0), alpha);
 }

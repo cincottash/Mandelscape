@@ -130,7 +130,7 @@ int main(int argc, char* argv[])
     QApplication::setApplicationDisplayName(QStringLiteral(APP_TITLE));
     QApplication::setApplicationVersion(QStringLiteral(APP_VERSION));
     QApplication::setOrganizationName(QStringLiteral(APP_ORG));
-    QApplication::setStyle(QStringLiteral("Fusion"));
+    themes::installStyle();   // Fusion, without underlined shortcut letters
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icon.svg")));
 
     QCommandLineParser cli;

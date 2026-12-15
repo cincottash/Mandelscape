@@ -5,8 +5,10 @@ out vec4 fragColor;
 
 uniform sampler2D uRaw0;      // mu (-1 inside), distance (raw px), normal.xy
 uniform sampler2D uRaw1;      // |z| when it first passed 2, angle, stripes, inside value
-uniform sampler2D uPalette;   // 1024 x 1, repeating
+uniform sampler2D uPalette;   // 1024 x 1, repeating, with its smaller (averaged) copies
 uniform int uSS;
+uniform ivec2 uRawSize;       // the raw frame's size (its texture may be larger)
+uniform bool uFilter;         // average the palette over each pixel's width (off only in tests, for comparison)
 uniform ivec2 uOutSize;       // the whole picture's size in pixels
 uniform ivec2 uOrigin;        // where this part starts in the whole picture
 
@@ -41,7 +43,16 @@ uniform float uSeed;
 
 const float TAU = 6.28318530717958647692;
 
-vec3 palette(float t) { return texture(uPalette, vec2(fract(t), 0.5)).rgb; }
+const float PI = 3.14159265358979323846;
+
+// A palette color averaged over `width` (in turns of the palette) around t. Where the colors change faster than the
+// pixels, a single sample lands anywhere in the palette and the picture turns to static that shimmers as the view
+// moves; the average over the pixel's width is what the eye expects there, so fine bands fade to their mean color.
+vec3 palette(float t, float width)
+{
+    float lod = log2(max(width * 1024.0, 1.0e-6));
+    return textureLod(uPalette, vec2(fract(t), 0.5), clamp(lod, 0.0, 10.0)).rgb;
+}
 
 float bandValue(float mu)
 {
@@ -67,15 +78,57 @@ vec3 moire(float firstR, ivec2 px)
     return v * abs(cos(r)) * uMoireTint;
 }
 
-vec3 shade(vec3 col, vec2 nrm, bool inside)
+vec3 shade(vec3 col, vec2 nrm, bool inside, float strength)
 {
-    if (inside || uLightStrength <= 0.0) return col;
+    if (inside || strength <= 0.0) return col;
     vec3 N = normalize(vec3(nrm, 1.0 / max(uRelief, 0.01)));
     float diffuse = max(dot(N, uLightDir), 0.0) / max(uLightDir.z, 0.05);
     vec3 R = reflect(-uLightDir, N);
     float spec = pow(max(R.z, 0.0), 24.0) * uSpecular;
     vec3 lit = col * clamp(diffuse, 0.0, 2.2) + vec3(spec);
-    return mix(col, lit, uLightStrength);
+    return mix(col, lit, strength);
+}
+
+// Where in the palette a sample's color is taken (styles other than moire), before fract().
+float paletteCoord(vec4 r0, vec4 r1)
+{
+    if (uStyle == 3) return log2(max(r0.y / float(uSS), 1.0e-6)) * 0.25 * uDensity + uOffset;
+    if (uStyle == 4) return r1.z * uDensity + uOffset;
+    if (uStyle == 5) return r1.y / TAU * uDensity + uOffset;
+    if (uStyle == 6) return -log2(max(r1.z, 1.0e-12)) * 0.25 * uDensity + uOffset;
+    return bandValue(r0.x);
+}
+
+// How far the palette coordinate moves from this sample to the next one across and down: the width the color is
+// averaged over. Neighbors inside the set, or outside the frame, are left out (the other side is used instead).
+vec3 surfaceNormal(vec2 nrm) { return normalize(vec3(nrm, 1.0 / max(uRelief, 0.01))); }
+
+// `bend`: how far the lighting's surface turns from this sample to the next ones (0 = not at all, 2 = opposite).
+// Where it turns completely within a pixel, each pixel would catch a random highlight: speckle again.
+float coordWidth(ivec2 rawPx, float t, vec2 nrm, out float bend)
+{
+    float w = 0.0;
+    bend = 0.0;
+    if (!uFilter) return w;
+    vec3 N = surfaceNormal(nrm);
+    for (int axis = 0; axis < 2; ++axis) {
+        ivec2 d = axis == 0 ? ivec2(1, 0) : ivec2(0, 1);
+        ivec2 q = rawPx + d;
+        if (q.x >= uRawSize.x || q.y >= uRawSize.y) q = rawPx - d;
+        if (q.x < 0 || q.y < 0) continue;
+        vec4 n0 = texelFetch(uRaw0, q, 0);
+        if (n0.x < 0.0) {
+            q = rawPx - d;
+            if (q.x < 0 || q.y < 0) continue;
+            n0 = texelFetch(uRaw0, q, 0);
+            if (n0.x < 0.0) continue;
+        }
+        float dt = paletteCoord(n0, texelFetch(uRaw1, q, 0)) - t;
+        if (uStyle == 5) dt -= round(dt);   // the angle wraps around: the jump where it does is no real change
+        w = max(w, abs(dt));
+        bend = max(bend, 1.0 - dot(N, surfaceNormal(n0.zw)));
+    }
+    return w;
 }
 
 vec3 sampleColor(ivec2 rawPx, ivec2 outPx)
@@ -97,26 +150,25 @@ vec3 sampleColor(ivec2 rawPx, ivec2 outPx)
         }
         return col;
     }
-    float mu = r0.x;
-    float t = bandValue(mu);
-    if (uStyle == 1) {
-        col = clamp(vec3(uSineBase) + uSineHeight * cos(TAU * (uSineFreq * t + uSinePhase)), 0.0, 1.0);
-    } else if (uStyle == 2) {
+    float bend = 0.0;
+    if (uStyle == 2) {
         col = moire(r1.x, outPx);
-    } else if (uStyle == 3) {
-        float de = max(r0.y / float(uSS), 1.0e-6);
-        col = palette(log2(de) * 0.25 * uDensity + uOffset);
-    } else if (uStyle == 4) {
-        col = palette(r1.z * uDensity + uOffset);
-    } else if (uStyle == 5) {
-        col = palette(r1.y / TAU * uDensity + uOffset);
-    } else if (uStyle == 6) {
-        // Orbit trap: how close the orbit came to the trap, on a log scale (each halving moves 1/4 of a turn).
-        col = palette(-log2(max(r1.z, 1.0e-12)) * 0.25 * uDensity + uOffset);
     } else {
-        col = palette(t);
+        // Distance: log2 of the distance estimate; orbit trap: how close the orbit came to the trap, on a log scale
+        // (each halving moves 1/4 of a turn). Both move 1/4 turn per halving; the others follow their own value.
+        float t = paletteCoord(r0, r1);
+        float width = coordWidth(rawPx, t, r0.zw, bend);
+        if (uStyle == 1) {
+            // Each wave averaged over the width: a box filter turns cos into cos times sinc.
+            vec3 x = PI * uSineFreq * width;
+            vec3 damp = mix(vec3(1.0), clamp(sin(x) / max(x, vec3(1.0e-4)), 0.0, 1.0), step(vec3(1.0e-3), x));
+            col = clamp(vec3(uSineBase) + uSineHeight * damp * cos(TAU * (uSineFreq * t + uSinePhase)), 0.0, 1.0);
+        } else {
+            col = palette(t, width);
+        }
     }
-    col = shade(col, r0.zw, false);
+    // The light fades out where the surface turns too fast for the pixels (its average there is about no light).
+    col = shade(col, r0.zw, false, uLightStrength * (1.0 - smoothstep(0.08, 0.6, bend)));
     if (uEdgeGlow > 0.0) {
         float de = r0.y / float(uSS);
         float g = uEdgeGlow * exp(-de / max(uEdgeWidth, 0.05));

@@ -5,6 +5,7 @@
 #include "FileDialogs.h"
 #include "FractalView.h"
 #include "Language.h"
+#include "MovieSink.h"
 #include "Themes.h"
 #include "Widgets.h"
 
@@ -57,6 +58,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QStyle>
+#include <QThread>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -323,7 +325,7 @@ void MainWindow::buildMenus()
         apGroup->addAction(a);
         connect(a, &QAction::triggered, this, [this, f = f] { m_view->setAutopilotSpeed(f); });
     }
-    explore->addAction(T("Record Zoom…"), QKeySequence(QStringLiteral("Ctrl+M")), this, &MainWindow::recordZoom);
+    m_recordAct = explore->addAction(T("Record Zoom…"), QKeySequence(QStringLiteral("Ctrl+M")), this, &MainWindow::recordZoom);
     connect(explore, &QMenu::aboutToShow, this, [this] {
         m_backAct->setEnabled(m_historyPos > 0);
         m_forwardAct->setEnabled(m_historyPos >= 0 && m_historyPos < int(m_history.size()) - 1);
@@ -478,6 +480,7 @@ void MainWindow::buildMenus()
     connect(m_lockCardsAct, &QAction::toggled, this, [this](bool on) {
         m_s.lockCards = on;
         if (m_cardMover) m_cardMover->setLocked(on);
+        if (m_lockCardsBox) m_lockCardsBox->setChecked(on);   // the box in the header shows the same
         saveSettingsSoon();
     });
     m_onTopAct = m_viewMenu->addAction(T("Always on Top"));
@@ -1080,6 +1083,16 @@ void MainWindow::buildUi()
     m_notKept->setVisible(appdata::isTemporary());
     connect(m_notKept, &QToolButton::clicked, this, [this] { trigger(T("Change App Data Folder…")); });
     hl->addWidget(m_notKept);
+    // Lock Cards in plain sight (also in the View menu): the cards can't be dragged while it is on.
+    m_lockCardsBox = new QCheckBox(T("Lock Cards"));
+    m_lockCardsBox->setProperty("testId", QStringLiteral("lockCards"));
+    m_lockCardsBox->setToolTip(T("Keeps the cards where they are: dragging them does nothing while this is on."));
+    m_lockCardsBox->setChecked(m_s.lockCards);
+    connect(m_lockCardsBox, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_lockCardsAct) m_lockCardsAct->setChecked(on);
+    });
+    hl->addWidget(m_lockCardsBox);
+    hl->addSpacing(16);
     m_pill = new QLabel(T("● Starting"));
     m_pill->setObjectName(QStringLiteral("pill"));
     m_pill->setProperty("tone", QStringLiteral("idle"));
@@ -1394,8 +1407,10 @@ void MainWindow::buildUi()
     reset->setProperty("testId", QStringLiteral("resetView"));
     reset->setToolTip(T("Zoom all the way out (Home)."));
     auto* record = new QPushButton(T("Record Zoom…"));
+    m_recordBtn = record;
     record->setProperty("testId", QStringLiteral("recordZoom"));
-    record->setToolTip(T("Makes a movie of a zoom into this view, or a seamless loop (Ctrl+M)."));
+    record->setToolTip(T("Makes a movie of a zoom into this view or a seamless loop, or records the window live, "
+                         "the autopilot's flight included (Ctrl+M)."));
     m_autoBtn = new QPushButton(T("Autopilot ▶"));
     m_autoBtn->setObjectName(QStringLiteral("primary"));
     m_autoBtn->setProperty("testId", QStringLiteral("autopilot"));
@@ -1736,7 +1751,11 @@ void MainWindow::updateStatus()
             log(T("Drawing with %1.").arg(gpu));
             m_lastGpuLine = gpu;
         }
-        if (s.waiting || (s.referenceBusy && s.referenceTarget > 20000)) {
+        if (m_view->liveRecording()) {
+            const int secs = int(m_view->liveRecordingSeconds());
+            m_pill->setText(T("● Recording %1:%2").arg(secs / 60).arg(secs % 60, 2, 10, QLatin1Char('0')));
+            setTone(m_pill, "err");
+        } else if (s.waiting || (s.referenceBusy && s.referenceTarget > 20000)) {
             const int pct = s.referenceTarget > 0 ? int(100.0 * s.referenceProgress / s.referenceTarget) : 0;
             m_pill->setText(T("● Computing Reference %1 %").arg(std::clamp(pct, 0, 100)));
             setTone(m_pill, "warn");
@@ -1772,7 +1791,7 @@ void MainWindow::updateStatus()
                                                 : T("The most iterations a pixel may take before it counts as inside the set."));
     m_backBtn->setEnabled(m_historyPos > 0);
     m_forwardBtn->setEnabled(m_historyPos >= 0 && m_historyPos < int(m_history.size()) - 1);
-    if (!busy && m_view->gpuTried()) m_statusTimer.stop();   // started again by the next change
+    if (!busy && m_view->gpuTried() && !m_view->liveRecording()) m_statusTimer.stop();   // started again by the next change
     if (m_thumbsPending && m_view->gpuReady() && !busy) renderBuiltInThumbnails();
 }
 
@@ -1803,6 +1822,7 @@ void MainWindow::saveSettingsNow()
 
 void MainWindow::closeEvent(QCloseEvent* e)
 {
+    if (liveRecording()) stopLiveRecording();   // a recording in progress keeps what it has
     saveSettingsNow();
     if (m_interactive) savePlaces();
     if (m_interactive) saveGallery();
@@ -2163,7 +2183,11 @@ void MainWindow::setAutopilot(bool on)
 
 void MainWindow::recordZoom()
 {
-    setAutopilot(false);
+    if (liveRecording()) {   // the same button and shortcut stop a live recording
+        QString err;
+        if (!stopLiveRecording(&err) && !err.isEmpty()) QMessageBox::warning(this, T("Couldn't Record the Zoom"), err);
+        return;
+    }
     const bool canLoop = !m_fractal.julia() && m_fractal.deepCapable();
     const QString why = m_fractal.julia()
         ? T("Loops need the Mandelbrot set: Julia sets have no mini copies of themselves.")
@@ -2172,6 +2196,7 @@ void MainWindow::recordZoom()
     RecordDialog d(m_view->view(), canLoop, why, m_view->size() * m_view->devicePixelRatioF(), this);
     if (d.exec() != QDialog::Accepted) return;
     RecordSettings s = d.settings();
+    if (!s.live) setAutopilot(false);   // a computed movie holds the graphics card; a live one may record the flight
     if (!s.loop) s.from = m_fractal.home();
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
     QString path;
@@ -2192,6 +2217,11 @@ void MainWindow::recordZoom()
         if (path.isEmpty()) return;
         if (!path.endsWith(ext, Qt::CaseInsensitive)) path += ext;
         m_s.lastFolder = QFileInfo(path).absolutePath();
+    }
+    if (s.live) {
+        QString err;
+        if (!startLiveRecording(s, path, &err)) QMessageBox::warning(this, T("Couldn't Record the Zoom"), err);
+        return;
     }
     QProgressDialog progress(T("Rendering the zoom…"), T("Cancel"), 0, 1000, this);
     progress.setWindowTitle(T("Record Zoom"));
@@ -2217,6 +2247,57 @@ void MainWindow::recordZoom()
         QMessageBox::warning(this, T("Couldn't Record the Zoom"), err);
 }
 
+bool MainWindow::liveRecording() const { return m_view && m_view->liveRecording(); }
+
+bool MainWindow::startLiveRecording(const RecordSettings& s, const QString& path, QString* error)
+{
+    if (liveRecording()) return false;
+    if (!m_view->gpuReady()) {
+        if (error) *error = T("Recording needs the graphics card renderer.");
+        return false;
+    }
+    QString err;
+    std::unique_ptr<MovieSink> sink = MovieSink::create(s.format, path, s.size.width() & ~1, s.size.height() & ~1, s.fps, &err);
+    if (!sink) {
+        log(T("The recording couldn't start: %1").arg(err));
+        if (error) *error = err;
+        return false;
+    }
+    m_view->startLiveRecording(std::move(sink), s.fps);
+    m_livePath = path;
+    m_liveFormat = s.format;
+    if (s.liveAutopilot && !m_view->autopilot()) setAutopilot(true);
+    m_recordBtn->setText(T("■ Stop Recording"));
+    m_recordAct->setText(T("Stop Recording"));
+    m_recordBtn->setToolTip(T("Ends the recording and keeps the movie (Ctrl+M)."));
+    log(T("Recording the window to %1 (%2 × %3, %4 frames a second) until Stop Recording.")
+            .arg(QDir::toNativeSeparators(path)).arg(s.size.width() & ~1).arg(s.size.height() & ~1).arg(s.fps));
+    m_statusTimer.start();
+    updateStatus();
+    return true;
+}
+
+bool MainWindow::stopLiveRecording(QString* error)
+{
+    if (!liveRecording()) return false;
+    const double seconds = m_view->liveRecordingSeconds();
+    QString err;
+    const bool ok = m_view->stopLiveRecording(&err);
+    m_recordBtn->setText(T("Record Zoom…"));
+    m_recordAct->setText(T("Record Zoom…"));
+    m_recordBtn->setToolTip(T("Makes a movie of a zoom into this view or a seamless loop, or records the window "
+                              "live, the autopilot's flight included (Ctrl+M)."));
+    if (ok) {
+        log(T("Saved a %1-second recording to %2.").arg(QLocale().toString(seconds, 'f', 1), QDir::toNativeSeparators(m_livePath)));
+    } else {
+        log(T("The recording failed: %1").arg(err));
+        if (m_liveFormat != MovieWriter::Format::PngFrames) QFile::remove(m_livePath);
+        if (error) *error = err;
+    }
+    updateStatus();
+    return ok;
+}
+
 bool MainWindow::recordZoomTo(const RecordSettings& s, const QString& path, QString* error,
                               const std::function<bool(int, int)>& progress)
 {
@@ -2226,7 +2307,8 @@ bool MainWindow::recordZoomTo(const RecordSettings& s, const QString& path, QStr
         if (error) *error = err;
         return false;
     }
-    std::unique_ptr<MovieWriter> writer = MovieWriter::create(s.format, path, s.size.width(), s.size.height(), s.fps, &err);
+    // Encoded on a thread of its own while the next frames are computed.
+    std::unique_ptr<MovieSink> writer = MovieSink::create(s.format, path, s.size.width(), s.size.height(), s.fps, &err);
     if (!writer) {
         log(T("The movie couldn't start: %1").arg(err));
         if (error) *error = err;
@@ -2322,11 +2404,23 @@ bool MainWindow::recordZoomTo(const RecordSettings& s, const QString& path, QStr
             p.end();
             img = mixed;
         }
-        ok = writer->add(img, &err);
+        // A few frames may wait for the encoder; more would only hold memory. The window stays responsive meanwhile.
+        while (writer->pending() > 6 && ok) {
+            if (progress && !progress(done, total)) {
+                cancelled = true;
+                ok = false;
+            }
+            QThread::msleep(4);
+        }
+        if (ok) ok = writer->add(img);
     }
     m_view->setColors(m_colors);
     m_view->endMovie();
-    if (ok) ok = writer->finish(&err);
+    if (ok) {
+        ok = writer->finish(&err);
+    } else if (!cancelled && err.isEmpty()) {
+        writer->finish(&err);   // the encoder's own reason
+    }
     writer.reset();
     if (!ok) {
         if (cancelled) err = T("Cancelled.");

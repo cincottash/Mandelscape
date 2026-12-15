@@ -1,16 +1,39 @@
 // Buddhabrot and Nebulabrot: random points c are followed until they escape; every point an escaping orbit visits is
 // counted in the picture. Three counts per pixel, one per iteration limit (the Nebulabrot's red, green and blue): an
-// orbit that escapes within a channel's limit counts in that channel. Single precision is enough here (these views
-// stay shallow).
+// orbit that escapes within a channel's limit counts in that channel.
+//
+// Where the points c come from (uMode):
+//   0  evenly from the whole box (shallow views: most orbits cross the picture anyway);
+//   1  from the cells of a grid over the box, chosen by an alias table in proportion to how many points their orbits
+//      put into the view (a pilot run measured that). Each orbit then counts with the weight that makes up for its
+//      cell being chosen more or less often than evenly, so the picture is the same as evenly drawn points would make
+//      it, only far sooner when zoomed in: most evenly drawn orbits never come near a small view;
+//   2  the pilot: every cell in turn; the orbits' points in the view are added to their cell's tally, nothing is
+//      counted in the picture.
+// Counts are whole numbers: a weight w counts as floor(w + a random number in 0..1) units, the right amount on average.
+// Zoomed views compute the orbits in double precision (BUDDHA_DOUBLE): in single precision the orbit points can only
+// land on a grid about 1e-7 apart, which shows as a pattern of boxes once a pixel is that small.
+
+#ifdef BUDDHA_DOUBLE
+#define REAL double
+#define V2 dvec2
+#else
+#define REAL float
+#define V2 vec2
+#endif
 
 layout(local_size_x = 64) in;
 
 layout(std430, binding = 7) buffer Hist { uint hist[]; };      // w * h * 3 counts
-layout(std430, binding = 8) buffer HistMax { uint histMax[]; }; // the largest count per channel
+// 0..2: the largest count per channel; 3: orbit points counted in the view since the caller last zeroed it;
+// 8..775: mode 3's histogram of the counts (256 bins of an eighth of a doubling, per channel)
+layout(std430, binding = 8) buffer HistMax { uint histMax[]; };
+layout(std430, binding = 9) readonly buffer Cells { vec4 cells[]; };   // (keep chance, alias cell, weight units, -)
+layout(std430, binding = 10) buffer CellHits { uint cellHits[]; };     // the pilot's tally per cell
 
 uniform ivec2 uSize;
-uniform vec2 uCenter;
-uniform float uInvScale;      // 1 / (half the view's height)
+uniform V2 uCenter;
+uniform REAL uInvScale;       // 1 / (half the view's height)
 uniform vec2 uRot;            // (cos, sin) of minus the view's angle
 uniform ivec3 uLimits;        // red, green, blue iteration limits
 uniform int uMaxLimit;
@@ -21,6 +44,9 @@ uniform vec2 uBoxMin;         // where c is drawn from
 uniform vec2 uBoxSize;
 uniform uint uSeed;
 uniform bool uSkipBulbs;      // classic power 2: the main cardioid and the period-2 disk never escape
+uniform int uMode;
+uniform ivec2 uGrid;          // cells across and down (modes 1 and 2)
+uniform uint uPilotBase;      // mode 2: the cell the first invocation takes
 
 uint pcg(uint v)
 {
@@ -30,50 +56,95 @@ uint pcg(uint v)
 }
 float rnd(inout uint s) { s = pcg(s); return float(s) * (1.0 / 4294967296.0); }
 
-vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+V2 cmul(V2 a, V2 b) { return V2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 
-vec2 stepZ(vec2 z, vec2 c)
+V2 stepZ(V2 z, V2 c)
 {
-    if (uFormula == 1) return vec2(z.x * z.x - z.y * z.y + c.x, 2.0 * abs(z.x * z.y) - c.y);
-    vec2 w = z;
+    if (uFormula == 1) return V2(z.x * z.x - z.y * z.y + c.x, REAL(2.0) * abs(z.x * z.y) - c.y);
+    V2 w = z;
     for (int k = 1; k < uPower; ++k) w = cmul(w, z);
     if (uFormula == 2) w.y = -w.y;
     return w + c;
 }
 
+// The picture pixel of an orbit point, or (-1, -1) outside the picture.
+ivec2 pixelOf(V2 z)
+{
+    vec2 d = vec2((z - uCenter) * uInvScale);   // view units: small numbers, single precision is enough from here
+    vec2 q = vec2(d.x * uRot.x - d.y * uRot.y, d.x * uRot.y + d.y * uRot.x);
+    ivec2 p = ivec2(floor(0.5 * float(uSize.x) + q.x * 0.5 * float(uSize.y)), floor(0.5 * float(uSize.y) - q.y * 0.5 * float(uSize.y)));
+    if (p.x < 0 || p.y < 0 || p.x >= uSize.x || p.y >= uSize.y) return ivec2(-1);
+    return p;
+}
+
 void main()
 {
-    uint s = pcg(gl_GlobalInvocationID.x * 2654435761u ^ uSeed);
-    vec2 c = uBoxMin + vec2(rnd(s), rnd(s)) * uBoxSize;
-    if (uSkipBulbs) {
-        float x = c.x - 0.25, q = x * x + c.y * c.y;
-        if (q * (q + x) < 0.25 * c.y * c.y || (c.x + 1.0) * (c.x + 1.0) + c.y * c.y < 0.0625) return;
+    if (uMode == 3) {
+        // How the counts are spread (one invocation per pixel): the colors scale them by a high percentile, not by
+        // the single brightest pixel, which one rare heavy orbit can set and so darken everything else.
+        uint i = gl_GlobalInvocationID.x;
+        if (i >= uint(uSize.x * uSize.y)) return;
+        for (uint ch = 0u; ch < 3u; ++ch) {
+            uint n = hist[i * 3u + ch];
+            if (n > 0u) atomicAdd(histMax[8u + ch * 256u + uint(clamp(int(log2(float(n)) * 8.0), 0, 255))], 1u);
+        }
+        return;
     }
+    uint s = pcg(gl_GlobalInvocationID.x * 2654435761u ^ uSeed);
+    uint units = 1u;
+    int cell = 0;
+    vec2 cf;
+    if (uMode == 0) {
+        cf = uBoxMin + vec2(rnd(s), rnd(s)) * uBoxSize;
+    } else {
+        int count = uGrid.x * uGrid.y;
+        if (uMode == 2) {
+            cell = int((gl_GlobalInvocationID.x + uPilotBase) % uint(count));
+        } else {
+            cell = min(int(rnd(s) * float(count)), count - 1);
+            if (rnd(s) >= cells[cell].x) cell = int(cells[cell].y);
+            units = uint(floor(cells[cell].z + rnd(s)));
+            if (units == 0u) return;
+        }
+        ivec2 g = ivec2(cell % uGrid.x, cell / uGrid.x);
+        cf = uBoxMin + (vec2(g) + vec2(rnd(s), rnd(s))) / vec2(uGrid) * uBoxSize;
+    }
+    if (uSkipBulbs) {
+        float x = cf.x - 0.25, q = x * x + cf.y * cf.y;
+        if (q * (q + x) < 0.25 * cf.y * cf.y || (cf.x + 1.0) * (cf.x + 1.0) + cf.y * cf.y < 0.0625) return;
+    }
+    V2 c = V2(cf);
     // First pass: does it escape, and when?
-    vec2 z = vec2(0.0);
+    V2 z = V2(0.0);
     int n = 0;
     for (; n < uMaxLimit; ++n) {
         z = stepZ(z, c);
-        if (dot(z, z) > 16.0) break;
+        if (dot(z, z) > REAL(16.0)) break;
     }
     if (n >= uMaxLimit || n < uMinIter) return;
     bvec3 counts = bvec3(n < uLimits.x, n < uLimits.y, n < uLimits.z);
     // Second pass: count the orbit's points in the picture.
-    z = vec2(0.0);
+    z = V2(0.0);
     uvec3 localMax = uvec3(0u);
+    uint hits = 0u;
     for (int k = 0; k < n; ++k) {
         z = stepZ(z, c);
         // The first two points (c itself, and c^2 + c) only trace out where the random points were drawn from.
         if (k < 2) continue;
-        vec2 d = (z - uCenter) * uInvScale;
-        vec2 q = vec2(d.x * uRot.x - d.y * uRot.y, d.x * uRot.y + d.y * uRot.x);
-        ivec2 p = ivec2(floor(0.5 * float(uSize.x) + q.x * 0.5 * float(uSize.y)), floor(0.5 * float(uSize.y) - q.y * 0.5 * float(uSize.y)));
-        if (p.x < 0 || p.y < 0 || p.x >= uSize.x || p.y >= uSize.y) continue;
+        ivec2 p = pixelOf(z);
+        if (p.x < 0) continue;
+        ++hits;
+        if (uMode == 2) continue;
         uint base = uint(p.y * uSize.x + p.x) * 3u;
-        if (counts.x) localMax.x = max(localMax.x, atomicAdd(hist[base], 1u) + 1u);
-        if (counts.y) localMax.y = max(localMax.y, atomicAdd(hist[base + 1u], 1u) + 1u);
-        if (counts.z) localMax.z = max(localMax.z, atomicAdd(hist[base + 2u], 1u) + 1u);
+        if (counts.x) localMax.x = max(localMax.x, atomicAdd(hist[base], units) + units);
+        if (counts.y) localMax.y = max(localMax.y, atomicAdd(hist[base + 1u], units) + units);
+        if (counts.z) localMax.z = max(localMax.z, atomicAdd(hist[base + 2u], units) + units);
     }
+    if (uMode == 2) {
+        if (hits > 0u) atomicAdd(cellHits[cell], hits);
+        return;
+    }
+    if (hits > 0u) atomicAdd(histMax[3], hits);
     if (localMax.x > 0u) atomicMax(histMax[0], localMax.x);
     if (localMax.y > 0u) atomicMax(histMax[1], localMax.y);
     if (localMax.z > 0u) atomicMax(histMax[2], localMax.z);

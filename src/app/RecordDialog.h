@@ -23,6 +23,8 @@ class QRadioButton;
 
 struct RecordSettings {
     bool loop = false;              // a seamless loop into a mini Mandelbrot, or a zoom into the current view
+    bool live = false;              // what's on screen, live, until stopped (seconds, anti-aliasing and the path unused)
+    bool liveAutopilot = true;      // live: the autopilot flies meanwhile
     double seconds = 20;
     int fps = 30;
     QSize size{1920, 1080};
@@ -46,10 +48,15 @@ public:
 private:
     void updateInfo();
     void startSearch();
+    void fillSizes();   // the sizes offered: any for a computed movie, the window's (or half) for a live one
 
     core::View m_current;
+    QSize m_window;
     QRadioButton* m_zoomIn = nullptr;
     QRadioButton* m_loop = nullptr;
+    QRadioButton* m_live = nullptr;
+    QCheckBox* m_liveAutopilot = nullptr;
+    QWidget* m_computedOnly = nullptr;   // what a live recording doesn't use
     QLabel* m_loopInfo = nullptr;
     QDoubleSpinBox* m_seconds = nullptr;
     QComboBox* m_fps = nullptr;

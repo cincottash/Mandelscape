@@ -12,6 +12,7 @@
 #include "core/Reference.h"
 #include "core/View.h"
 
+#include <QElapsedTimer>
 #include <QImage>
 #include <QString>
 
@@ -50,6 +51,9 @@ public:
     void setFractal(const core::FractalParams& f);
     void setColors(const core::ColorParams& c);
     void setView(const core::View& v);
+    // The view on the screen, when it isn't the one set with setView() (that is where a motion is heading): the
+    // pictures kept are the ones that show the screen best. setView() sets both.
+    void setShownView(const core::View& v) { m_shownView = v; }
     void setOutputSize(int w, int h);
     void setSupersampling(int ss) { m_ss = std::clamp(ss, 1, 4); }
     void setTime(double seconds) { m_time = seconds; }
@@ -62,6 +66,10 @@ public:
     const ColorTarget& picture() const { return m_picture; }
     // The picture before it, kept for the parts of the screen the newest one doesn't reach (it may be invalid).
     const ColorTarget& under() const { return m_under; }
+    // Below 1 while a new counted picture (the Buddhabrot's) fades in over the one before: each view's counts are
+    // scaled to its own brightest pixels, so the new one may be brighter or darker, and a jump would flicker.
+    // While it is, picture() is drawn last, over under(), with this opacity.
+    double topOpacity() const;
     // How blurred picture `t` shows a view (`shown`, or the view being rendered): 1 = pixel for pixel, 4 = each of
     // its pixels 4 across, huge = it doesn't show the view at all. The screen draws the least blurred one last.
     double blurOf(const ColorTarget& t, const core::View* shown = nullptr) const;
@@ -97,8 +105,9 @@ public:
     // the picture is shown pixel for pixel instead of computed again. True if `v` changed.
     bool snapToPicture(core::View* v) const;
 
-    // The deepest the current formula can zoom (power 2: practically unlimited).
+    // The deepest the current formula can zoom (power 2: practically unlimited; the Buddhabrot kBuddhaMinScale).
     core::FloatExp minimumScale() const;
+    static constexpr double kBuddhaMinScale = 5e-4;
     // The plane point of a picture pixel at the current view, at full precision.
     void planePoint(const core::View& v, int w, int h, double px, double py, core::BigFloat* x, core::BigFloat* y) const;
     // Testing: turn the iteration skipping off or on, and force a reference point.
@@ -106,6 +115,11 @@ public:
     void setBoxing(bool on) { m_boxing = on; m_dirty = true; }
     bool useBla() const { return m_useBla; }
     int autoIterations() const { return m_autoIter; }
+    // Testing: the Buddhabrot's double precision for zoomed views, and its points drawn by importance.
+    bool buddhaWide = true, buddhaImportance = true;
+    double lastBuddhaHitsPerPixel = 0;   // of the last Buddhabrot renderImage()
+    // The Buddhabrot's picture() has this many pixels of margin around the view on each side (0 for the others).
+    int pictureMargin() const;
     // Testing: renderImage() keeps the raw numbers of its last piece here when this is on.
     bool captureRaw = false;
     std::vector<float> capturedRaw0, capturedRaw1;
@@ -141,6 +155,9 @@ private:
     void afterFullPass(const RawFrame& f);
     void afterShiftedPass(const RawFrame& f);
     void showFrame(const RawFrame& f);   // a finished frame's colors become the newest picture
+    // Before a new picture: which of the two kept goes (the new one takes its place) and which stays underneath.
+    void makeRoomForPicture();
+    double layerScore(const ColorTarget& t) const;   // how well it shows the screen's view: lower is better
     void recolor(const RawFrame& f);     // the newest picture again, in the colors of now
     core::ColorParams pictureColors() const;   // the colors without the effects that belong to the screen
     bool coversView(const ColorTarget& t) const;   // the picture reaches (nearly) every corner of the view
@@ -156,16 +173,40 @@ private:
     // Buddhabrot: a counting renderer instead of the escape-time one.
     BuddhaParams buddhaParams(const core::View& v, int w, int h) const;
     static qint64 buddhaTarget(int w, int h) { return qint64(w) * h * 150; }
-    bool buddhaStep(double budgetMs);
+    // How far the counting is (1 = done): at least buddhaTarget() orbits, and then until the pixels hold
+    // kBuddhaHitsPerPixel orbit points each on average (zoomed in, few orbits reach the view), or 12 times as many
+    // orbits went by.
+    static constexpr double kBuddhaHitsPerPixel = 1500.0;
+    // (w, h: the counted picture; the orbits needed follow the pixels in view, `shownPixels`, or all of them when 0:
+    // a margin around the view doesn't slow the pixels in view down, the same orbits reach them.)
+    static double buddhaProgress(qint64 orbits, qint64 hits, int w, int h, qint64 shownPixels = 0)
+    {
+        const double t = shownPixels > 0 ? double(shownPixels) * 150.0 : double(buddhaTarget(w, h));
+        const double byHits = double(hits) / (double(w) * double(h) * kBuddhaHitsPerPixel);
+        return std::min(double(orbits) / t, std::max(byHits, double(orbits) / (12.0 * t)));
+    }
+    // The view the window counts for view v (a margin around it) and its size.
+    core::View buddhaCountView(const core::View& v, int* w, int* h) const;
+    bool buddhaStep(double budgetMs, bool moving);
+    void buddhaPilotStep(const BuddhaParams& p, double budgetMs);   // m_buddhaPilot false when the table is set
     QImage renderBuddha(const core::View& v, int w, int h, QString* error, const std::function<bool(double)>& progress);
-    BuddhaParams m_buddhaKey;
+    BuddhaParams m_buddhaKey;       // what is being counted
+    core::View m_buddhaKeyView;     // its view (with the margin)
+    core::View m_buddhaAimView;     // the view it was counted for
     qint64 m_buddhaSamples = 0;
     bool m_buddhaActive = false;
+    bool m_buddhaShown = false;     // the counts are the picture on the screen (else the one before still is)
+    bool m_buddhaPilot = false;     // the pilot run is on
+    qint64 m_buddhaPilotOrbits = 0;
+    QElapsedTimer m_buddhaClock;    // since the counts started
+    QElapsedTimer m_buddhaColorClock;   // since they were last colored
+    QElapsedTimer m_topSince;       // since the newest picture went on top
 
     GpuEngine& m_gpu;
     core::FractalParams m_fractal;
     core::ColorParams m_colors;
     core::View m_view;
+    core::View m_shownView;
     int m_w = 800, m_h = 600, m_ss = 1;
     double m_time = 0;
     bool m_useBla = true;

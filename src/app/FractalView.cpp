@@ -5,6 +5,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QOpenGLContext>
+#include <QOpenGLExtraFunctions>
 #include <QOpenGLFunctions>
 #include <QSurfaceFormat>
 #include <QThread>
@@ -12,6 +13,19 @@
 
 #include <algorithm>
 #include <cmath>
+
+#ifndef GL_BGRA
+#define GL_BGRA 0x80E1
+#endif
+#ifndef GL_PIXEL_PACK_BUFFER
+#define GL_PIXEL_PACK_BUFFER 0x88EB
+#endif
+#ifndef GL_STREAM_READ
+#define GL_STREAM_READ 0x88E1
+#endif
+#ifndef GL_READ_FRAMEBUFFER
+#define GL_READ_FRAMEBUFFER 0x8CA8
+#endif
 
 namespace {
 const QColor kBackground(0x10, 0x11, 0x14);
@@ -53,6 +67,7 @@ FractalView::FractalView(QWidget* parent) : QOpenGLWidget(parent)
 
 FractalView::~FractalView()
 {
+    if (m_rec && m_tried && context()) stopLiveRecording(nullptr);   // a recording in progress keeps what it has
     if (m_tried && context()) {
         makeCurrent();
         m_core.reset();
@@ -188,7 +203,10 @@ void FractalView::applyZoom(double u, double v, double factor)
         const core::FloatExp target = m_view.scale * core::FloatExp(1.0 / factor);
         if (target < m_core->minimumScale()) {
             m_zoomPending = 0;
-            emit zoomLimitReached(m_fractal.classic()
+            emit zoomLimitReached(m_fractal.buddhabrot()
+                                      ? T("The Buddhabrot can zoom to about 5e-4: deeper, so few orbits reach the view "
+                                          "that the picture stays mostly black.")
+                                  : m_fractal.classic()
                                       ? T("Power %1 can zoom to about 1e-24. Power 2 can zoom without limit.").arg(m_fractal.power)
                                       : T("The %1 can zoom to about 1e-24. The classic formula at power 2 can zoom without limit.")
                                             .arg(core::formulaNames().value(int(m_fractal.formula))));
@@ -297,6 +315,7 @@ void FractalView::paintGL()
     // The picture is computed for where the motion is heading, not for where the view is this instant: it is ready
     // when the view gets there, and nothing is computed for views that are only passed through.
     m_core->setView(moving ? aimView() : m_view);
+    m_core->setShownView(m_view);
     m_core->setOutputSize(W, H);
     m_core->setTime(m_animTime);
     const bool more = m_core->step(moving ? 8.0 : 22.0, moving);
@@ -311,7 +330,12 @@ void FractalView::paintGL()
     const double vignette = effects ? m_colors.vignette : 0.0, grain = effects ? m_colors.grain : 0.0;
     const bool bloom = effects && m_colors.bloom > 0;
     if (bloom) m_gpu.beginScreen(W, H);
-    if (blurUnder < 1e8) {
+    const double fade = m_core->topOpacity();
+    if (fade < 1.0 && blurUnder < 1e8) {
+        // A new counted picture fading in over the one before.
+        m_gpu.display(under, m_view, W, H, kBackground, false, vignette, grain);
+        m_gpu.display(top, m_view, W, H, kBackground, true, vignette, grain, fade);
+    } else if (blurUnder < 1e8) {
         const bool underBetter = blurUnder < m_core->blurOf(top, &m_view);
         m_gpu.display(underBetter ? top : under, m_view, W, H, kBackground, false, vignette, grain);
         m_gpu.display(underBetter ? under : top, m_view, W, H, kBackground, true, vignette, grain);
@@ -319,6 +343,7 @@ void FractalView::paintGL()
         m_gpu.display(top, m_view, W, H, kBackground, false, vignette, grain);
     }
     if (bloom) m_gpu.endScreen(m_colors);
+    if (m_rec) captureForRecording(W, H);
 
     ++m_framesCounted;
     if (now - m_fpsWindowStart > 500'000'000) {
@@ -328,8 +353,100 @@ void FractalView::paintGL()
     }
     m_busy = more || moving;
     emit frameDone();
-    if (more || moving) update();
+    if (more || moving || fade < 1.0) update();
     else m_fps = 0;
+}
+
+// ---------------------------------------------------------------- live recording
+
+bool FractalView::startLiveRecording(std::unique_ptr<MovieSink> sink, int fps)
+{
+    if (!sink || m_rec) return false;
+    m_rec = std::make_unique<LiveRecording>();
+    m_rec->sink = std::move(sink);
+    m_rec->fps = std::clamp(fps, 1, 120);
+    m_rec->clock.start();
+    update();
+    return true;
+}
+
+double FractalView::liveRecordingSeconds() const
+{
+    return m_rec ? double(m_rec->clock.elapsed()) / 1000.0 : 0.0;
+}
+
+int FractalView::liveRecordingFrames() const
+{
+    return m_rec ? int(m_rec->framesCovered) : 0;
+}
+
+void FractalView::captureForRecording(int W, int H)
+{
+    // A capture whenever a new movie frame has begun since the last one. The last one's pixels are read now (the
+    // graphics card finished them a frame or more ago) and fill the movie frames from its start to now.
+    const qint64 frameNow = qint64(double(m_rec->clock.nsecsElapsed()) / 1e9 * m_rec->fps);
+    if (m_rec->pending && frameNow <= m_rec->pendingFrame) return;
+    if (m_rec->pending) handOverCapture(int(frameNow - m_rec->pendingFrame));
+    QOpenGLExtraFunctions* f = context()->extraFunctions();
+    const int i = m_rec->next;
+    if (!m_rec->pbo[i]) f->glGenBuffers(1, &m_rec->pbo[i]);
+    f->glBindBuffer(GL_PIXEL_PACK_BUFFER, m_rec->pbo[i]);
+    if (m_rec->pboW[i] != W || m_rec->pboH[i] != H) {
+        f->glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(W) * H * 4, nullptr, GL_STREAM_READ);
+        m_rec->pboW[i] = W;
+        m_rec->pboH[i] = H;
+    }
+    f->glBindFramebuffer(GL_READ_FRAMEBUFFER, defaultFramebufferObject());
+    f->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    f->glReadPixels(0, 0, W, H, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);   // into the buffer: returns at once
+    f->glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    m_rec->pending = true;
+    m_rec->pendingFrame = frameNow;
+    m_rec->next = 1 - i;
+}
+
+void FractalView::handOverCapture(int repeat)
+{
+    repeat = std::max(1, repeat);
+    const int i = 1 - m_rec->next;   // the buffer the last capture went into
+    QOpenGLExtraFunctions* f = context()->extraFunctions();
+    f->glBindBuffer(GL_PIXEL_PACK_BUFFER, m_rec->pbo[i]);
+    const int w = m_rec->pboW[i], h = m_rec->pboH[i];
+    if (const void* p = f->glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, GLsizeiptr(w) * h * 4, GL_MAP_READ_BIT)) {
+        // OpenGL's rows start at the bottom; the copy turned upright is the movie's own (the buffer is reused).
+        const QImage wrapped(static_cast<const uchar*>(p), w, h, w * 4, QImage::Format_RGB32);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+        const QImage upright = wrapped.flipped(Qt::Vertical);
+#else
+        const QImage upright = wrapped.mirrored(false, true);
+#endif
+        f->glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        // When the encoder falls behind, the last frame waiting is held longer instead: the movie keeps its length.
+        m_rec->sink->addOrRepeatLast(upright, repeat, 8);
+    }
+    f->glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    m_rec->framesCovered += repeat;
+    m_rec->pending = false;
+}
+
+bool FractalView::stopLiveRecording(QString* error)
+{
+    if (!m_rec) return false;
+    makeCurrent();
+    const qint64 frameNow = qint64(double(m_rec->clock.nsecsElapsed()) / 1e9 * m_rec->fps);
+    if (m_rec->pending) handOverCapture(int(frameNow - m_rec->pendingFrame));
+    QOpenGLExtraFunctions* f = context()->extraFunctions();
+    for (unsigned& b : m_rec->pbo) {
+        if (b) f->glDeleteBuffers(1, &b);
+        b = 0;
+    }
+    doneCurrent();
+    std::unique_ptr<LiveRecording> rec = std::move(m_rec);
+    if (rec->framesCovered == 0) {
+        // Nothing was drawn meanwhile (the window was hidden): the picture as it is, for the time recorded.
+        rec->sink->add(grabFramebuffer(), int(std::max<qint64>(1, frameNow)));
+    }
+    return rec->sink->finish(error);
 }
 
 bool FractalView::renderUntilIdle(int timeoutMs)
@@ -503,6 +620,8 @@ QImage FractalView::currentPicture()
     QImage img = m_gpu.readTarget(m_core->pictureWithEffects(whole) ? whole : m_core->picture());
     m_gpu.freeTarget(whole);
     doneCurrent();
+    const int m = m_core->pictureMargin();   // the Buddhabrot counts a margin around the view
+    if (m > 0 && img.width() > 2 * m && img.height() > 2 * m) img = img.copy(m, m, img.width() - 2 * m, img.height() - 2 * m);
     return img;
 }
 

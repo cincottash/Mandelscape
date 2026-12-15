@@ -11,6 +11,7 @@
 #include <QImage>
 #include <QOpenGLFunctions_4_3_Core>
 #include <QString>
+#include <QVector3D>
 
 #include <deque>
 
@@ -69,11 +70,19 @@ struct BuddhaParams {
     int minIter = 0;
     int formula = 0, power = 2;
     double boxX = -2.2, boxY = -1.6, boxW = 3.2, boxH = 3.2;   // where the random points c are drawn from
+    bool wide = false;            // orbits in double precision (zoomed views: single precision lands on a grid)
+    bool importance = false;      // points drawn where their orbits reach the view (a pilot run first)
+    // The same counts but for the view (another place or zoom).
+    bool sameButView(const BuddhaParams& o) const
+    {
+        return w == o.w && h == o.h && limits[0] == o.limits[0] && limits[1] == o.limits[1] && limits[2] == o.limits[2]
+            && minIter == o.minIter && formula == o.formula && power == o.power && boxX == o.boxX && boxY == o.boxY
+            && boxW == o.boxW && boxH == o.boxH;
+    }
     bool operator==(const BuddhaParams& o) const
     {
-        return cx == o.cx && cy == o.cy && scale == o.scale && angle == o.angle && w == o.w && h == o.h
-            && limits[0] == o.limits[0] && limits[1] == o.limits[1] && limits[2] == o.limits[2] && minIter == o.minIter
-            && formula == o.formula && power == o.power && boxX == o.boxX && boxY == o.boxY && boxW == o.boxW && boxH == o.boxH;
+        return cx == o.cx && cy == o.cy && scale == o.scale && angle == o.angle && sameButView(o) && wide == o.wide
+            && importance == o.importance;
     }
 };
 
@@ -116,11 +125,21 @@ public:
     bool passPending() const { return !m_tiles.empty() || m_groupActive; }
     double passProgress() const;
 
-    // Buddhabrot: start counting afresh, count more random orbits for about budgetMs (returns how many were
-    // drawn), and color the counts into a picture.
+    // Buddhabrot: start counting afresh (evenly drawn points, the pilot's tally zeroed), count more random orbits for
+    // about budgetMs (returns how many were drawn), and color the counts into a picture.
     void buddhaReset(int w, int h);
-    qint64 buddhaAccumulate(const BuddhaParams& p, double budgetMs);
+    // `pilot`: the orbits only add to their cell's tally (buddhaPilotTally) of points that land in the view.
+    qint64 buddhaAccumulate(const BuddhaParams& p, double budgetMs, bool pilot = false);
     void buddhaColorize(const BuddhaParams& p, const core::ColorParams& c, ColorTarget& target);
+    // The grid of cells over the box the points are drawn from (kBuddhaGrid on a side), for importance sampling.
+    static constexpr int kBuddhaGrid = 256;
+    bool buddhaDoubleReady() const { return m_progBuddhaD != 0; }
+    // Orbit points counted in the view since buddhaReset() (the counts' sum, before weights).
+    qint64 buddhaHits() const { return m_buddhaHits; }
+    std::vector<quint32> buddhaPilotTally();
+    // From now on draw points by this table (4 floats per cell: keep chance, alias cell, weight units, unused);
+    // empty: evenly. buddhaReset() goes back to evenly.
+    void buddhaSetCells(const std::vector<float>& cells);
 
     // Movie keyframes: a frame's raw numbers taken from a larger, finer keyframe instead of computed again.
     // keyCovers(): the keyframe holds the whole frame view with at least minDensity keyframe pixels per frame pixel.
@@ -128,6 +147,8 @@ public:
     bool resample(const RawFrame& key, const core::View& frameView, int outW, int outH, int ss, RawFrame& out);
 
     void setPalette(const QVector<quint32>& rgba);
+    // Testing: colors averaged over each pixel's width of the palette (on), or one sample per pixel (off).
+    void setPaletteFilter(bool on) { m_paletteFilter = on; }
     void ensureTarget(ColorTarget& t, int w, int h);
     void freeTarget(ColorTarget& t);
     void freeFrame(RawFrame& f);
@@ -146,8 +167,9 @@ public:
     void beginScreen(int w, int h);
     void endScreen(const core::ColorParams& c);
     // `vignette` and `grain` are the screen's (ColorParams' values): pictures made for the window don't carry them.
+    // `opacity`: drawn over, how much of the picture shows (1 = all of it).
     void display(const ColorTarget& picture, const core::View& current, int screenW, int screenH, const QColor& bg,
-                 bool over = false, double vignette = 0.0, double grain = 0.0);
+                 bool over = false, double vignette = 0.0, double grain = 0.0, double opacity = 1.0);
     QImage readTarget(const ColorTarget& t);
     // The raw numbers of a frame (4 floats per raw pixel, row 0 at the top): which = 0 or 1. For tests.
     std::vector<float> readRaw(const RawFrame& f, int which);
@@ -168,9 +190,16 @@ private:
     void sphere(ColorTarget& target, const core::ColorParams& c);  // the picture wrapped onto a ball
 
     unsigned m_progBloom = 0, m_progSphere = 0, m_progResample = 0, m_progBuddha = 0, m_progBuddhaColor = 0;
-    unsigned m_buddhaHist = 0, m_buddhaMax = 0;
+    unsigned m_progBuddhaD = 0;   // the same in double precision (0 if the driver can't: single precision then)
+    unsigned m_buddhaHist = 0, m_buddhaMax = 0, m_buddhaCells = 0, m_buddhaTally = 0;
     int m_buddhaW = 0, m_buddhaH = 0;
     quint32 m_buddhaSeed = 1;
+    quint32 m_buddhaPilotBase = 0;
+    bool m_buddhaUseCells = false;
+    double m_buddhaMsPerOrbit[2] = {-1, -1};   // lately, in single and in double precision
+    qint64 m_buddhaHits = 0;
+    static constexpr int kBuddhaStatsWords = 8 + 768;   // see buddha.comp's HistMax
+    QVector3D buddhaNorms(const BuddhaParams& p);       // the count each channel shows at full brightness
     ColorTarget m_scratch;
     ColorTarget m_screen;         // the screen put together (beginScreen), before its bloom
     unsigned m_screenPrevFbo = 0;
@@ -178,6 +207,7 @@ private:
     int m_bloomW = 0, m_bloomH = 0;
 
     bool m_ready = false;
+    bool m_paletteFilter = true;
     QString m_renderer;
     unsigned m_progF = 0, m_progX = 0, m_progColor = 0, m_progDisplay = 0;
     unsigned m_vao = 0;

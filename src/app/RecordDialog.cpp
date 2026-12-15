@@ -21,14 +21,14 @@
 
 RecordDialog::RecordDialog(const core::View& current, bool canLoop, const QString& whyNoLoop, const QSize& windowSize,
                            QWidget* parent)
-    : QDialog(parent), m_current(current)
+    : QDialog(parent), m_current(current), m_window(windowSize.width() & ~1, windowSize.height() & ~1)
 {
     setWindowTitle(T("Record Zoom"));
     auto* lay = new QVBoxLayout(this);
-    auto* intro = new QLabel(T("The movie zooms from the whole set into the picture on screen, so zoom to "
-                               "where it should end before opening this. Choose a format and a size, press "
-                               "Record… and pick where to save it; a progress bar shows the time left. "
-                               "Every other setting is ready as it is."));
+    auto* intro = new QLabel(T("A zoom movie is computed frame by frame from the whole set into the picture on "
+                               "screen, so zoom to where it should end before opening this. A live recording "
+                               "keeps what the window shows, from now until Stop Recording: the autopilot's "
+                               "flight, or your own zooming and dragging. Every other setting is ready as it is."));
     intro->setWordWrap(true);
     intro->setObjectName(QStringLiteral("muted"));
     lay->addWidget(intro);
@@ -42,9 +42,14 @@ RecordDialog::RecordDialog(const core::View& current, bool canLoop, const QStrin
     m_loop->setToolTip(T("Dives from the whole set into a tiny copy of it inside this view. The copy looks "
                          "like the start, so the movie can repeat forever."));
     m_loop->setProperty("testId", QStringLiteral("loop"));
+    m_live = new QRadioButton(T("What's on Screen, Live"));
+    m_live->setProperty("testId", QStringLiteral("live"));
+    m_live->setToolTip(T("Records the window as it is, from now until Stop Recording: nothing is computed twice, "
+                         "so the movie is ready the moment it stops."));
     auto* group = new QButtonGroup(this);
     group->addButton(m_zoomIn);
     group->addButton(m_loop);
+    group->addButton(m_live);
     m_zoomIn->setChecked(true);
     lay->addWidget(m_zoomIn);
     lay->addWidget(m_loop);
@@ -57,6 +62,17 @@ RecordDialog::RecordDialog(const core::View& current, bool canLoop, const QStrin
         m_loop->setEnabled(false);
         m_loopInfo->setText(whyNoLoop);
     }
+    lay->addWidget(m_live);
+    m_liveAutopilot = new QCheckBox(T("Fly the Autopilot"));
+    m_liveAutopilot->setProperty("testId", QStringLiteral("liveAutopilot"));
+    m_liveAutopilot->setChecked(true);
+    m_liveAutopilot->setToolTip(T("Starts the autopilot with the recording: it zooms in on its own, steering toward "
+                                  "the richest detail. Off, the recording keeps whatever you do."));
+    auto* apRow = new QHBoxLayout;
+    apRow->setContentsMargins(26, 0, 0, 0);
+    apRow->addWidget(m_liveAutopilot);
+    apRow->addStretch();
+    lay->addLayout(apRow);
 
     auto* formTitle = new QLabel(T("MOVIE"));
     formTitle->setObjectName(QStringLiteral("cardTitle"));
@@ -79,17 +95,7 @@ RecordDialog::RecordDialog(const core::View& current, bool canLoop, const QStrin
                            "PNG Frames saves every frame as a picture in a folder."));
     form->addRow(T("Format"), m_format);
     m_size = new QComboBox;
-    const QSize win(windowSize.width() & ~1, windowSize.height() & ~1);
-    m_size->addItem(T("Window Size (%1 × %2)").arg(win.width()).arg(win.height()), win);
-    m_size->addItem(T("Small (640 × 360)"), QSize(640, 360));
-    m_size->addItem(T("Medium (960 × 540)"), QSize(960, 540));
-    m_size->addItem(QStringLiteral("720p (1280 × 720)"), QSize(1280, 720));
-    m_size->addItem(QStringLiteral("1080p (1920 × 1080)"), QSize(1920, 1080));
-    m_size->addItem(QStringLiteral("1440p (2560 × 1440)"), QSize(2560, 1440));
-    m_size->addItem(QStringLiteral("4K (3840 × 2160)"), QSize(3840, 2160));
-    m_size->addItem(T("Square (1080 × 1080)"), QSize(1080, 1080));
-    m_size->addItem(T("Custom", "size"), QSize());
-    m_size->setCurrentIndex(m_size->findData(QSize(1920, 1080)));
+    m_size->setProperty("testId", QStringLiteral("size"));
     form->addRow(T("Size"), m_size);
     auto* wh = new QHBoxLayout;
     m_w = new QSpinBox;
@@ -178,8 +184,24 @@ RecordDialog::RecordDialog(const core::View& current, bool canLoop, const QStrin
         }
         updateInfo();
     };
+    fillSizes();
     applySize();
     connect(m_size, &QComboBox::currentIndexChanged, this, applySize);
+    // A live recording keeps the window's pictures as they are: no length, anti-aliasing or Full Quality to choose.
+    auto applyMode = [this, form, secRow, moreForm, applySize] {
+        const bool live = m_live->isChecked();
+        fillSizes();
+        applySize();
+        form->setRowVisible(secRow, !live);
+        moreForm->setRowVisible(m_aa, !live);
+        moreForm->setRowVisible(m_fullQuality, !live);
+        m_liveAutopilot->setEnabled(live);
+        m_ok->setText(live ? T("Start Recording…") : T("Record…"));
+        updateInfo();
+        adjustSize();
+    };
+    applyMode();
+    connect(m_live, &QRadioButton::toggled, this, applyMode);
     for (QSpinBox* b : {m_w, m_h}) connect(b, &QSpinBox::valueChanged, this, &RecordDialog::updateInfo);
     connect(m_seconds, &QDoubleSpinBox::valueChanged, this, &RecordDialog::updateInfo);
     connect(m_fps, &QComboBox::currentIndexChanged, this, &RecordDialog::updateInfo);
@@ -188,7 +210,7 @@ RecordDialog::RecordDialog(const core::View& current, bool canLoop, const QStrin
     connect(m_format, &QComboBox::currentIndexChanged, this, [this] {
         // GIF files grow very large: picking GIF moves a big size down to Medium (it can be raised again).
         if (MovieWriter::Format(m_format->currentIndex()) == MovieWriter::Format::Gif
-            && m_w->value() * m_h->value() > 960 * 540)
+            && m_w->value() * m_h->value() > 960 * 540 && m_size->findData(QSize(960, 540)) >= 0)
             m_size->setCurrentIndex(m_size->findData(QSize(960, 540)));
         updateInfo();
     });
@@ -198,6 +220,38 @@ RecordDialog::RecordDialog(const core::View& current, bool canLoop, const QStrin
     });
     updateInfo();
     resize(520, sizeHint().height());
+}
+
+void RecordDialog::fillSizes()
+{
+    const bool live = m_live->isChecked();
+    const QSize keep = m_size->currentData().toSize();
+    const QSignalBlocker block(m_size);
+    m_size->clear();
+    const QSize win = m_window;
+    m_size->addItem(T("Window Size (%1 × %2)").arg(win.width()).arg(win.height()), win);
+    if (live) {
+        // The window's own pixels, or half as many across (smaller files); never more than the screen shows.
+        const QSize half((win.width() / 2) & ~1, (win.height() / 2) & ~1);
+        m_size->addItem(T("Half Size (%1 × %2)").arg(half.width()).arg(half.height()), half);
+        m_size->setCurrentIndex(std::max(0, m_size->findData(keep)));
+    } else {
+        m_size->addItem(T("Small (640 × 360)"), QSize(640, 360));
+        m_size->addItem(T("Medium (960 × 540)"), QSize(960, 540));
+        m_size->addItem(QStringLiteral("720p (1280 × 720)"), QSize(1280, 720));
+        m_size->addItem(QStringLiteral("1080p (1920 × 1080)"), QSize(1920, 1080));
+        m_size->addItem(QStringLiteral("1440p (2560 × 1440)"), QSize(2560, 1440));
+        m_size->addItem(QStringLiteral("4K (3840 × 2160)"), QSize(3840, 2160));
+        m_size->addItem(T("Square (1080 × 1080)"), QSize(1080, 1080));
+        m_size->addItem(T("Custom", "size"), QSize());
+        const int k = m_size->findData(keep);
+        m_size->setCurrentIndex(keep.isValid() && k >= 0 ? k : m_size->findData(QSize(1920, 1080)));
+    }
+    const QSize s = m_size->currentData().toSize();
+    if (s.isValid()) {
+        m_w->setValue(s.width());
+        m_h->setValue(s.height());
+    }
 }
 
 RecordDialog::~RecordDialog()
@@ -238,7 +292,22 @@ void RecordDialog::startSearch()
 
 void RecordDialog::updateInfo()
 {
+    m_loopInfo->setVisible(!m_loopInfo->text().isEmpty());   // no empty line between the choices
     const RecordSettings s = settings();
+    if (s.live) {
+        QStringList parts;
+        parts << T("Records until Stop Recording, %1 frames a second").arg(s.fps);
+        parts << T("the movie is ready the moment it stops");
+        if (s.format == MovieWriter::Format::Mp4 && (s.size.width() > 4096 || s.size.height() > 2304))
+            parts << T("MP4 works up to 4096 × 2304");
+        if (s.format == MovieWriter::Format::Gif && s.size.width() * s.size.height() > 960 * 540)
+            parts << T("GIF files grow very large above 960 × 540");
+        m_info->setText(parts.join(QStringLiteral(" · ")) + QStringLiteral("."));
+        const bool tooBig = s.format == MovieWriter::Format::Mp4 && (s.size.width() > 4096 || s.size.height() > 2304);
+        m_ok->setEnabled(!tooBig);
+        m_ok->setToolTip(tooBig ? T("MP4 works up to 4096 × 2304; choose Half Size or PNG Frames.") : QString());
+        return;
+    }
     const bool loopReady = !s.loop || m_minibrot.found;
     const double doublings = s.loop ? (m_minibrot.found ? -m_minibrot.size.log2Abs() : 0)
                                     : std::max(0.0, m_current.log10Magnification() * 3.3219);
@@ -268,6 +337,8 @@ RecordSettings RecordDialog::settings() const
 {
     RecordSettings s;
     s.loop = m_loop->isChecked();
+    s.live = m_live->isChecked();
+    s.liveAutopilot = m_liveAutopilot->isChecked();
     s.seconds = m_seconds->value();
     s.fps = m_fps->currentText().toInt();
     s.size = QSize(m_w->value() & ~1, m_h->value() & ~1);

@@ -3,6 +3,8 @@
 //   Right-click: menu   Arrows: move   + and -: zoom   Page Up and Page Down: turn
 #pragma once
 
+#include "MovieSink.h"
+
 #include "core/ColorParams.h"
 #include "core/Fractal.h"
 #include "core/View.h"
@@ -74,6 +76,16 @@ public:
     QImage renderMovieFrame(const core::View& v, int w, int h, int samplesPerSide, double timeSeconds, QString* error,
                             const std::function<bool(double)>& progress = {});
     int movieKeyframes() const { return m_movieKeyframes; }
+    // Live recording: the screen as it is drawn becomes a movie, in real time, until stopped: the autopilot's flight,
+    // zooms and drags, color cycling. Nothing is computed twice, so the movie is complete the moment it stops. The
+    // pixels are read back without waiting for the graphics card (two buffers taking turns), and encoded on the
+    // sink's thread; a frame the screen held longer than one movie frame fills as many as it held.
+    bool startLiveRecording(std::unique_ptr<MovieSink> sink, int fps);
+    bool liveRecording() const { return m_rec != nullptr; }
+    double liveRecordingSeconds() const;
+    int liveRecordingFrames() const;
+    // Ends it; true when the movie is complete (else `error` says why).
+    bool stopLiveRecording(QString* error);
     // The escape times (mu, -1 inside) of a small render of a view, for matching a loop's colors.
     std::vector<float> probeEscapeTimes(const core::View& v, int w, int h);
     // The newest colors as a picture (for place thumbnails).
@@ -123,6 +135,22 @@ private:
     void placePreview();
     void autopilotAdvance(double dt, qint64 now);
     bool pickAutopilotTarget(QPointF* target);   // in view units of the current view; needs the context current
+    void captureForRecording(int W, int H);      // after the screen is drawn, with the context current
+    void handOverCapture(int repeat);            // the capture read last goes to the movie
+
+    // Live recording
+    struct LiveRecording {
+        std::unique_ptr<MovieSink> sink;
+        int fps = 30;
+        QElapsedTimer clock;
+        unsigned pbo[2] = {0, 0};
+        int pboW[2] = {0, 0}, pboH[2] = {0, 0};
+        int next = 0;                 // the buffer the next capture goes into
+        bool pending = false;         // the other buffer holds a capture not yet handed over
+        qint64 pendingFrame = 0;      // the movie frame it starts at
+        qint64 framesCovered = 0;     // movie frames handed over so far
+    };
+    std::unique_ptr<LiveRecording> m_rec;
 
     render::GpuEngine m_gpu;
     std::unique_ptr<render::RenderCore> m_core;

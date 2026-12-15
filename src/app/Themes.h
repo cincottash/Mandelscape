@@ -29,4 +29,8 @@ const Theme& forChoice(const QString& key);  // "system" or unknown keys -> Ligh
 // Style the whole application, or only `only` and its children (for previews).
 void apply(const Theme& t, QWidget* only = nullptr);
 
+// The app's base style: Fusion without underlined shortcut letters (Alt+F and the others still work). Called once,
+// right after the QApplication is made, in place of QApplication::setStyle("Fusion").
+void installStyle();
+
 }  // namespace themes
