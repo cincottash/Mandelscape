@@ -29,6 +29,10 @@ struct Settings {
 
     // Exploring
     int zoomSpeedPct = 100;           // 25..400: how far one wheel step zooms
+    // View > Zooming: what is kept and computed ahead so a zoom shows a finished picture at once.
+    // 0 classic (nothing), 1 the anti-aliasing samples kept, 2..4 that and pictures 1..3 levels ahead.
+    int zooming = 3;
+    bool zoomFade = true;             // new pictures fade in
 
     // The last session, restored at start
     QJsonObject session;              // a location (view, formula, colors)

@@ -34,6 +34,9 @@ public:
     const core::View& view() const { return m_view; }
     void setAntiAliasing(int samplesPerSide);
     void setZoomStep(double factorPerNotch) { m_zoomStep = std::clamp(factorPerNotch, 1.05, 16.0); }
+    // What is kept and computed ahead so zooming stays sharp (render::ZoomOptions).
+    void setZoomOptions(const render::ZoomOptions& o);
+    const render::ZoomOptions& zoomOptions() const { return m_zoom; }
     void setJuliaPreview(bool on);
     bool juliaPreview() const { return m_juliaPreview; }
     void setPickMode(bool on);
@@ -169,6 +172,7 @@ private:
     core::ColorParams m_colors;
     int m_aa = 2;
     double m_zoomStep = 1.5;
+    render::ZoomOptions m_zoom;
 
     // Motion
     QElapsedTimer m_clock;
@@ -182,6 +186,8 @@ private:
     QPointF m_lastMouse, m_pressPos;
     double m_rotateStartAngle = 0;
     bool m_pickMode = false;
+    qint64 m_pointerMovedNs = 0;  // when the pointer last moved over the picture
+    QTimer m_anchorTimer;         // a redraw once it has rested (the pictures computed ahead follow it)
 
     // Status
     double m_fps = 0;

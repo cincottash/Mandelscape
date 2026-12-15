@@ -542,6 +542,9 @@ void GpuEngine::buddhaColorize(const BuddhaParams& p, const core::ColorParams& c
     glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prevFbo));
     target.valid = true;
     target.fixed = c.sphereSize > 0;
+    target.samples = 1;
+    target.plain = false;
+    target.ss = 1;
 }
 
 bool GpuEngine::keyCovers(const RawFrame& key, const core::View& frameView, int outW, int outH, double minDensity) const
@@ -874,7 +877,9 @@ void GpuEngine::ensureTarget(ColorTarget& t, int w, int h)
     glBindTexture(GL_TEXTURE_2D, t.tex);
     int levels = 1;   // the smaller copies, for a picture drawn shrunk (display() fills and uses them)
     for (int m = std::max(w, h); m > 1; m >>= 1) ++levels;
-    glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, w, h);
+    // Half floats: the window's pictures hold colors before the adjustments (contrast and gamma would show the steps
+    // of 8 bits) and not cut off at white (highlights are averaged with their neighbors first, as in a saved picture).
+    glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA16F, w, h);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -888,6 +893,8 @@ void GpuEngine::ensureTarget(ColorTarget& t, int w, int h)
     t.h = h;
     t.valid = false;
     t.mips = false;
+    t.samples = 1;
+    t.plain = false;
 }
 
 void GpuEngine::freeTarget(ColorTarget& t)
@@ -904,11 +911,15 @@ void GpuEngine::freeTarget(ColorTarget& t)
 static QVector3D toVec(const QColor& c) { return QVector3D(float(c.redF()), float(c.greenF()), float(c.blueF())); }
 
 void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double timeSeconds, ColorTarget& target,
-                         QSize whole, QPoint origin)
+                         QSize whole, QPoint origin, Coloring how)
 {
     if (!m_ready || !raw.tex0) return;
     const bool onePiece = whole.isEmpty();
-    ensureTarget(target, raw.outW, raw.outH);
+    // A ball is made from the finished picture, and a picture in pieces is a saved one: those are always finished.
+    if (c.sphereSize > 0 || !onePiece) how = Coloring::Finished;
+    const bool plain = how != Coloring::Finished;
+    const int down = how == Coloring::PlainSamples ? std::max(1, raw.ss) : 1;
+    ensureTarget(target, raw.outW * down, raw.outH * down);
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
@@ -927,7 +938,9 @@ void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double
     glUniform1i(loc("uRaw0"), 0);
     glUniform1i(loc("uRaw1"), 1);
     glUniform1i(loc("uPalette"), 2);
-    glUniform1i(loc("uSS"), raw.ss);
+    glUniform1i(loc("uSS"), down > 1 ? 1 : raw.ss);
+    glUniform1i(loc("uDown"), down);
+    glUniform1i(loc("uPlain"), plain ? 1 : 0);
     glUniform2i(loc("uRawSize"), raw.rawW, raw.rawH);
     glUniform1i(loc("uFilter"), m_paletteFilter ? 1 : 0);
     if (whole.isEmpty()) whole = QSize(raw.outW, raw.outH);
@@ -973,13 +986,16 @@ void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double
     }
     // A picture drawn in pieces gets its ball and bloom once whole (on the CPU, RenderCore::renderImage).
     if (c.sphereSize > 0 && onePiece) sphere(target, c);
-    if (c.bloom > 0 && onePiece) bloom(target, c);
+    if (c.bloom > 0 && onePiece && !plain) bloom(target, c);
     glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prevFbo));
     target.view = raw.view;
     target.valid = true;
     target.fixed = c.sphereSize > 0;
     target.divisor = raw.divisor;
     target.mips = false;   // made when the picture is first drawn shrunk
+    target.samples = down;
+    target.plain = plain;
+    target.ss = std::max(1, raw.ss);
 }
 
 void GpuEngine::sphere(ColorTarget& target, const core::ColorParams& c)
@@ -1084,7 +1100,7 @@ void GpuEngine::endScreen(const core::ColorParams& c)
 }
 
 void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int screenW, int screenH, const QColor& bg,
-                        bool over, double vignette, double grain, double opacity)
+                        bool over, const ScreenLook& look, double opacity)
 {
     if (!m_ready) return;
     glViewport(0, 0, screenW, screenH);
@@ -1113,7 +1129,14 @@ void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int s
     // Picture pixels per screen pixel: under 1 the picture is magnified (a sharper filter than bilinear), over 1 it
     // is shrunk (its smaller copies, blended, so fine detail doesn't shimmer as the view moves).
     const double density = r * double(picture.h) / double(std::max(screenH, 1));
-    const bool sharp = density < 0.97, shrunk = density > 1.03;
+    // Exactly a whole number of times smaller and pixel on pixel (a picture that keeps its samples, at rest on its
+    // own view): the plain average of each pixel's samples, as a saved picture averages them.
+    int box = 0;
+    if (!picture.fixed && density > 1.5 && std::fabs(density - std::round(density)) < 1e-6 && std::fabs(da) < 1e-12
+        && std::fabs(tx) < 1e-9 && std::fabs(ty) < 1e-9 && std::round(density) <= 8
+        && picture.w == int(std::lround(screenW * density)) && picture.h == int(std::lround(screenH * density)))
+        box = int(std::round(density));
+    const bool sharp = density < 0.97, shrunk = density > 1.03 && box == 0;
     if (shrunk) {
         if (!picture.mips) {
             glGenerateMipmap(GL_TEXTURE_2D);
@@ -1136,8 +1159,14 @@ void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int s
     glUniform3f(loc("uBackground"), float(bg.redF()), float(bg.greenF()), float(bg.blueF()));
     glUniform1i(loc("uOver"), over ? 1 : 0);
     glUniform1i(loc("uSharp"), sharp ? 1 : 0);
-    glUniform1f(loc("uVignette"), float(vignette));
-    glUniform1f(loc("uGrain"), float(grain));
+    glUniform1i(loc("uBox"), box);
+    glUniform1f(loc("uVignette"), float(look.vignette));
+    glUniform1f(loc("uGrain"), float(look.grain));
+    glUniform1f(loc("uHue"), float(look.hue * M_PI / 180.0));
+    glUniform1f(loc("uSat"), float(look.saturation));
+    glUniform1f(loc("uBright"), float(look.brightness));
+    glUniform1f(loc("uContrast"), float(look.contrast));
+    glUniform1f(loc("uGamma"), float(look.gamma));
     // Over another picture, this one's rim fades out, so no seam shows where the two meet (they differ in
     // sharpness and glow). Not when it covers the whole screen: then nothing of the other one may show through.
     float feather = 0.f;

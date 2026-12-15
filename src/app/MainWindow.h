@@ -73,6 +73,9 @@ public:
     bool recordZoomTo(const RecordSettings& s, const QString& path, QString* error,
                       const std::function<bool(int, int)>& progress = {});
     void setAutopilot(bool on);
+    // View > Zooming: gives the picture the settings' choice (Settings::zooming, zoomFade).
+    void applyZooming();
+    void syncZoomingMenu();   // the menu shows the settings' choice, and the picture gets it
     // Live recording (Record Zoom's "What's on Screen, Live"): starts with these settings and file, or stops and
     // keeps the movie. False with the reason in `error` if it couldn't.
     bool startLiveRecording(const RecordSettings& s, const QString& path, QString* error);
@@ -304,6 +307,8 @@ private:
     QAction* m_juliaPreviewAct = nullptr;
     QAction* m_onTopAct = nullptr;
     QActionGroup* m_aaGroup = nullptr;
+    QActionGroup* m_zoomingGroup = nullptr;   // View > Zooming
+    QAction* m_zoomFadeAct = nullptr;
     QAction* m_backAct = nullptr;
     QAction* m_forwardAct = nullptr;
     QHash<int, bool> m_effectsDefault;

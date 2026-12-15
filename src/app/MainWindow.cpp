@@ -148,6 +148,7 @@ MainWindow::MainWindow(Settings& s, bool interactive, QWidget* parent)
     m_view->setColors(m_colors);
     m_view->setView(startView);
     m_view->setAntiAliasing(m_s.antiAliasing);
+    applyZooming();
     m_view->setZoomStep(std::pow(1.5, m_s.zoomSpeedPct / 100.0));
     m_view->setJuliaPreview(m_s.juliaPreview);
     syncControls();
@@ -273,6 +274,7 @@ void MainWindow::buildMenus()
         m_view->setAntiAliasing(m_s.antiAliasing);
         m_view->setJuliaPreview(m_s.juliaPreview);
         m_view->setZoomStep(1.5);
+        syncZoomingMenu();
         m_view->setView(core::View::home(false));
         for (const QString& c : m_cards.keys()) setCardOpen(c, !m_s.foldedCards.contains(c), false);
         arrangeCards();
@@ -466,6 +468,52 @@ void MainWindow::buildMenus()
             saveSettingsSoon();
         });
     }
+    // Zooming: what is kept and computed ahead, so a zoom shows a finished picture at once instead of a blurred
+    // one that is refined afterwards.
+    QMenu* zooming = m_viewMenu->addMenu(T("Zooming"));
+    zooming->setToolTipsVisible(true);
+    m_zoomingGroup = new QActionGroup(this);
+    struct ZoomChoice { QString name, tip; int mode; };
+    const QList<ZoomChoice> zoomChoices = {
+        {T("Look Ahead, 3 Levels"),
+         T("While the picture rests, three deeper pictures are computed around the pointer and one wider: zooming "
+           "in up to 16 times there, or out, shows a finished picture at once. Uses the graphics card longest."), 4},
+        {T("Look Ahead, 2 Levels"),
+         T("While the picture rests, two deeper pictures are computed around the pointer and one wider: zooming in "
+           "up to 8 times there, or out, shows a finished picture at once."), 3},
+        {T("Look Ahead, 1 Level"),
+         T("While the picture rests, one deeper picture is computed around the pointer and one wider: zooming in up "
+           "to 4 times there, or out, shows a finished picture at once."), 2},
+        {T("Keep Detail Only"),
+         T("Nothing is computed ahead. The picture keeps its anti-aliasing samples, so zooming in up to the "
+           "anti-aliasing factor (2 × 2: twice) stays sharp without new work, and pictures left behind are kept for "
+           "zooming back out."), 1},
+        {T("Classic", "zooming"),
+         T("As it was before: every zoom starts from the picture stretched, and refines it afterwards."), 0}};
+    for (const ZoomChoice& c : zoomChoices) {
+        QAction* a = zooming->addAction(c.name);
+        a->setToolTip(c.tip);
+        a->setCheckable(true);
+        a->setChecked(m_s.zooming == c.mode);
+        a->setData(c.mode);
+        m_zoomingGroup->addAction(a);
+        connect(a, &QAction::triggered, this, [this, mode = c.mode] {
+            m_s.zooming = mode;
+            applyZooming();
+            saveSettingsSoon();
+        });
+    }
+    zooming->addSeparator();
+    m_zoomFadeAct = zooming->addAction(T("Fade New Pictures In"));
+    m_zoomFadeAct->setToolTip(T("A new picture fades in over the one on screen in a sixth of a second, so the "
+                                "change from one to the next can't be seen as a jump."));
+    m_zoomFadeAct->setCheckable(true);
+    m_zoomFadeAct->setChecked(m_s.zoomFade);
+    connect(m_zoomFadeAct, &QAction::toggled, this, [this](bool on) {
+        m_s.zoomFade = on;
+        applyZooming();
+        saveSettingsSoon();
+    });
     m_viewMenu->addSeparator();
     m_bothSidesAct = m_viewMenu->addAction(T("Cards on Both Sides"));
     m_bothSidesAct->setCheckable(true);
@@ -507,6 +555,7 @@ void MainWindow::buildMenus()
         m_onTopAct->setChecked(m_s.alwaysOnTop);
         m_view->setAntiAliasing(m_s.antiAliasing);
         m_view->setZoomStep(1.5);
+        syncZoomingMenu();
         for (const QString& c : m_cards.keys()) setCardOpen(c, !m_s.foldedCards.contains(c), false);
         arrangeCards();
         if (m_lockCardsAct) m_lockCardsAct->setChecked(m_s.lockCards);
@@ -1777,7 +1826,8 @@ void MainWindow::updateStatus()
               << T("%1 Iterations").arg(QLocale().toString(s.maxIterations));
         if (std::fabs(v.angle) > 1e-9) parts << T("Turned %1°").arg(QLocale().toString(v.angle * 180.0 / M_PI, 'f', 1));
         parts << (s.wideRange ? T("Extended Precision") : T("Standard Precision"));
-        if (s.refining) parts << T("Refining %1 %").arg(int(s.progress * 100));
+        // (Not while the screen is pixel-sharp already and only its anti-aliasing is on the way: nothing to wait for.)
+        if (s.refining && (s.screenBlur > 1.02 || m_fractal.buddhabrot())) parts << T("Refining %1 %").arg(int(s.progress * 100));
         else if (s.lastPassMs > 0) parts << T("Rendered in %1 ms").arg(QLocale().toString(s.lastPassMs, 'f', 0));
         m_status->setText(parts.join(QStringLiteral("  ·  ")));
         m_status->setToolTip(T("Copy Location (Ctrl+Shift+C) copies the center with every digit."));
@@ -2245,6 +2295,29 @@ void MainWindow::recordZoom()
     progress.close();
     if (!ok && err != T("Cancelled."))
         QMessageBox::warning(this, T("Couldn't Record the Zoom"), err);
+}
+
+void MainWindow::syncZoomingMenu()
+{
+    if (m_zoomingGroup)
+        for (QAction* a : m_zoomingGroup->actions()) a->setChecked(a->data().toInt() == m_s.zooming);
+    if (m_zoomFadeAct) m_zoomFadeAct->setChecked(m_s.zoomFade);
+    applyZooming();
+}
+
+void MainWindow::applyZooming()
+{
+    // Settings::zooming: 0 classic, 1 the samples kept, 2..4 that and pictures 1..3 levels ahead.
+    render::ZoomOptions o = render::ZoomOptions::classic();
+    if (m_s.zooming >= 1) {
+        o.keepSamples = true;
+        o.history = true;
+        o.aheadLevels = std::clamp(m_s.zooming - 1, 0, 3);
+        o.behind = m_s.zooming >= 2;
+        o.fade = m_s.zoomFade;
+    }
+    m_view->setZoomOptions(o);
+    if (m_zoomFadeAct) m_zoomFadeAct->setEnabled(m_s.zooming >= 1);
 }
 
 bool MainWindow::liveRecording() const { return m_view && m_view->liveRecording(); }

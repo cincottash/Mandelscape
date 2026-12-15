@@ -687,6 +687,19 @@
   {"en": "Recording needs the graphics card renderer.", "es": "La grabación necesita el dibujo con la tarjeta gráfica."},
   {"en": "The recording couldn't start: %1", "es": "La grabación no pudo empezar: %1"},
   {"en": "The recording failed: %1", "es": "La grabación falló: %1"},
-  {"en": "The Buddhabrot can zoom to about 5e-4: deeper, so few orbits reach the view that the picture stays mostly black.", "es": "El Buddhabrot puede acercarse hasta unos 5e-4: más adentro llegan tan pocas órbitas a la vista que la imagen queda casi negra."}
+  {"en": "The Buddhabrot can zoom to about 5e-4: deeper, so few orbits reach the view that the picture stays mostly black.", "es": "El Buddhabrot puede acercarse hasta unos 5e-4: más adentro llegan tan pocas órbitas a la vista que la imagen queda casi negra."},
+  {"en": "Zooming", "es": "Al hacer zoom"},
+  {"en": "Look Ahead, 3 Levels", "es": "Adelantarse, 3 niveles"},
+  {"en": "Look Ahead, 2 Levels", "es": "Adelantarse, 2 niveles"},
+  {"en": "Look Ahead, 1 Level", "es": "Adelantarse, 1 nivel"},
+  {"en": "Keep Detail Only", "es": "Solo conservar el detalle"},
+  {"en": "Classic", "note": "zooming", "es": "Clásico"},
+  {"en": "Fade New Pictures In", "es": "Fundir las imágenes nuevas"},
+  {"en": "While the picture rests, three deeper pictures are computed around the pointer and one wider: zooming in up to 16 times there, or out, shows a finished picture at once. Uses the graphics card longest.", "es": "Mientras la imagen descansa, se calculan tres imágenes más profundas alrededor del puntero y una más amplia: acercarse hasta 16 veces allí, o alejarse, muestra una imagen terminada al instante. Es la que más usa la tarjeta gráfica."},
+  {"en": "While the picture rests, two deeper pictures are computed around the pointer and one wider: zooming in up to 8 times there, or out, shows a finished picture at once.", "es": "Mientras la imagen descansa, se calculan dos imágenes más profundas alrededor del puntero y una más amplia: acercarse hasta 8 veces allí, o alejarse, muestra una imagen terminada al instante."},
+  {"en": "While the picture rests, one deeper picture is computed around the pointer and one wider: zooming in up to 4 times there, or out, shows a finished picture at once.", "es": "Mientras la imagen descansa, se calcula una imagen más profunda alrededor del puntero y una más amplia: acercarse hasta 4 veces allí, o alejarse, muestra una imagen terminada al instante."},
+  {"en": "Nothing is computed ahead. The picture keeps its anti-aliasing samples, so zooming in up to the anti-aliasing factor (2 × 2: twice) stays sharp without new work, and pictures left behind are kept for zooming back out.", "es": "No se calcula nada por adelantado. La imagen conserva sus muestras de suavizado, así que acercarse hasta el factor de suavizado (2 × 2: el doble) sigue nítido sin trabajo nuevo, y las imágenes que quedan atrás se guardan para volver a alejarse."},
+  {"en": "As it was before: every zoom starts from the picture stretched, and refines it afterwards.", "es": "Como era antes: cada zoom empieza con la imagen estirada y la refina después."},
+  {"en": "A new picture fades in over the one on screen in a sixth of a second, so the change from one to the next can't be seen as a jump.", "es": "Una imagen nueva aparece fundiéndose sobre la que está en pantalla en un sexto de segundo, así el cambio de una a otra no se ve como un salto."}
  ]
 }

@@ -60,6 +60,9 @@ FractalView::FractalView(QWidget* parent) : QOpenGLWidget(parent)
     m_preview->setFixedSize(int(kPreviewW) + 4, int(kPreviewH) + 4);
     m_preview->setStyleSheet(QStringLiteral("QLabel#juliaPreview { border: 2px solid rgba(255,255,255,170); background: #101114; }"));
     m_preview->hide();
+    m_anchorTimer.setSingleShot(true);
+    m_anchorTimer.setInterval(280);
+    connect(&m_anchorTimer, &QTimer::timeout, this, [this] { update(); });
     m_previewTimer.setSingleShot(true);
     m_previewTimer.setInterval(30);
     connect(&m_previewTimer, &QTimer::timeout, this, [this] { updatePreview(); });
@@ -103,7 +106,9 @@ void FractalView::initializeGL()
         m_core->setFractal(m_fractal);
         m_core->setColors(m_colors);
         m_core->setSupersampling(m_aa);
+        m_core->setZoomOptions(m_zoom);
         m_previewCore = std::make_unique<render::RenderCore>(m_previewGpu);
+        m_previewCore->setZoomOptions(render::ZoomOptions::classic());   // small pictures made once: nothing to keep
     } else {
         m_error = err;
     }
@@ -149,6 +154,13 @@ void FractalView::setAntiAliasing(int s)
 {
     m_aa = std::clamp(s, 1, 4);
     if (m_core) m_core->setSupersampling(m_aa);
+    update();
+}
+
+void FractalView::setZoomOptions(const render::ZoomOptions& o)
+{
+    m_zoom = o;
+    if (m_core) m_core->setZoomOptions(o);
     update();
 }
 
@@ -318,31 +330,17 @@ void FractalView::paintGL()
     m_core->setShownView(m_view);
     m_core->setOutputSize(W, H);
     m_core->setTime(m_animTime);
+    // Where a zoom would go: under the pointer, once it has rested there a moment (the pictures computed ahead are
+    // around that point; following every move of the pointer would never finish one).
+    if (underMouse() && !m_dragging && !m_rotating && now - m_pointerMovedNs > 250'000'000) {
+        const QPointF q = toViewUnits(m_lastMouse);
+        m_core->setAnchor(q.x(), q.y());
+    }
     const bool more = m_core->step(moving ? 8.0 : 22.0, moving);
     f->glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
-    // The two newest pictures, each moved, zoomed and turned onto the view; the one that shows it best on top.
-    const render::ColorTarget& top = m_core->picture();
-    const render::ColorTarget& under = m_core->under();
-    const double blurUnder = (top.valid && !top.fixed && under.valid) ? m_core->blurOf(under, &m_view) : 1e9;
-    // The vignette, the grain and the bloom span the whole screen, so they are added here, to the pictures put
-    // together, in the order a saved picture gets them.
-    const bool effects = m_core->screenEffects() && top.valid;
-    const double vignette = effects ? m_colors.vignette : 0.0, grain = effects ? m_colors.grain : 0.0;
-    const bool bloom = effects && m_colors.bloom > 0;
-    if (bloom) m_gpu.beginScreen(W, H);
-    const double fade = m_core->topOpacity();
-    if (fade < 1.0 && blurUnder < 1e8) {
-        // A new counted picture fading in over the one before.
-        m_gpu.display(under, m_view, W, H, kBackground, false, vignette, grain);
-        m_gpu.display(top, m_view, W, H, kBackground, true, vignette, grain, fade);
-    } else if (blurUnder < 1e8) {
-        const bool underBetter = blurUnder < m_core->blurOf(top, &m_view);
-        m_gpu.display(underBetter ? top : under, m_view, W, H, kBackground, false, vignette, grain);
-        m_gpu.display(underBetter ? under : top, m_view, W, H, kBackground, true, vignette, grain);
-    } else {
-        m_gpu.display(top, m_view, W, H, kBackground, false, vignette, grain);
-    }
-    if (bloom) m_gpu.endScreen(m_colors);
+    // Every kept picture that shows the view, moved, zoomed and turned onto it, the finest on top; the vignette,
+    // the grain, the color adjustments and the bloom are added to the screen, in the order a saved picture gets them.
+    const bool fading = m_core->drawScreen(m_view, W, H, kBackground);
     if (m_rec) captureForRecording(W, H);
 
     ++m_framesCounted;
@@ -353,7 +351,7 @@ void FractalView::paintGL()
     }
     m_busy = more || moving;
     emit frameDone();
-    if (more || moving || fade < 1.0) update();
+    if (more || moving || fading) update();
     else m_fps = 0;
 }
 
@@ -651,6 +649,8 @@ void FractalView::mousePressEvent(QMouseEvent* e)
 void FractalView::mouseMoveEvent(QMouseEvent* e)
 {
     const QPointF p = e->position();
+    m_pointerMovedNs = m_clock.nsecsElapsed();
+    m_anchorTimer.start();   // a look at where the pointer came to rest
     const double hh = std::max(1, height()) / 2.0;
     if (m_dragging) {
         const QPointF d = p - m_lastMouse;

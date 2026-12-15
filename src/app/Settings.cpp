@@ -28,6 +28,8 @@ void fields(Settings& s, F&& f)
     f("anti_aliasing", s.antiAliasing);
     f("geometry", s.geometry);
     f("zoom_speed_pct", s.zoomSpeedPct);
+    f("zooming", s.zooming);
+    f("zoom_fade", s.zoomFade);
     f("session", s.session);
     f("last_folder", s.lastFolder);
     f("custom_palettes", s.customPalettes);
@@ -70,6 +72,7 @@ bool Settings::load(const QString& path)
     windowOpacity = std::clamp(windowOpacity, 30, 100);
     antiAliasing = std::clamp(antiAliasing, 1, 4);
     zoomSpeedPct = std::clamp(zoomSpeedPct, 25, 400);
+    zooming = std::clamp(zooming, 0, 4);
     return true;
 }
 
@@ -98,5 +101,7 @@ void Settings::resetView()
     juliaPreview = d.juliaPreview;
     antiAliasing = d.antiAliasing;
     zoomSpeedPct = d.zoomSpeedPct;
+    zooming = d.zooming;
+    zoomFade = d.zoomFade;
     geometry.clear();
 }
