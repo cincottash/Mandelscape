@@ -1068,7 +1068,7 @@ std::vector<RenderCore::Ahead> RenderCore::aheadViews() const
 bool RenderCore::serves(const ColorTarget& t, const Ahead& target) const
 {
     // As fine as the picture asked for: with the samples kept, `ss` of its pixels to a pixel of the target view.
-    const double fine = (m_zoom.keepSamples ? 1.0 / double(target.ss) : 1.0) * 1.02;
+    const double fine = (keepsSamples() ? 1.0 / double(target.ss) : 1.0) * 1.02;
     return t.valid && !t.fixed && t.divisor == 1 && showsWhole(t, target.view) && pixelSize(t, target.view) <= fine;
 }
 
@@ -1142,7 +1142,7 @@ ColorTarget* RenderCore::slotForKept()
 {
     // As many as fit about half a gigabyte of the graphics card's memory (a picture with its samples and its smaller
     // copies takes 8 bytes a pixel and a third more), two at least.
-    const double side = m_zoom.keepSamples ? double(m_ss) : 1.0;
+    const double side = keepsSamples() ? double(m_ss) : 1.0;
     const double bytes = double(m_w) * side * double(m_h) * side * 8.0 * 1.34;
     const int usable = std::clamp(int(512.0e6 / std::max(bytes, 1.0)), 2, kKept);
     for (int i = usable; i < kKept; ++i)

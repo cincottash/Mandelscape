@@ -201,7 +201,10 @@ private:
     // and which stays underneath. The one that goes is kept with the others when it may be of use again.
     void makeRoomForPicture(const core::View* incoming = nullptr);
     double layerScore(const ColorTarget& t) const;   // how well it shows the screen's view: lower is better
-    Coloring coloring() const { return m_zoom.keepSamples ? Coloring::PlainSamples : Coloring::Plain; }
+    // The samples are kept while a picture of them stays under about 260 MB of the graphics card's memory (24
+    // million samples: a 4K window at 2 x 2, or this one at 4 x 4, is past that and keeps plain pictures).
+    bool keepsSamples() const { return m_zoom.keepSamples && double(m_w) * m_h * m_ss * m_ss <= 24.0e6; }
+    Coloring coloring() const { return keepsSamples() ? Coloring::PlainSamples : Coloring::Plain; }
     ScreenLook lookFor(const ColorTarget& t) const;  // what the screen adds to this picture
     // A picture's pixel against a screen pixel at view v: 1 = the same size, 0.5 = two of its pixels per screen pixel.
     double pixelSize(const ColorTarget& t, const core::View& v) const;
