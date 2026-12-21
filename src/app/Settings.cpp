@@ -22,6 +22,9 @@ void fields(Settings& s, F&& f)
     f("cards_right", s.cardsRight);
     f("cards_one_column", s.cardsOneColumn);
     f("lock_cards", s.lockCards);
+    f("locked_cards", s.lockedCards);
+    f("left_column_width", s.leftColumnWidth);
+    f("right_column_width", s.rightColumnWidth);
     f("always_on_top", s.alwaysOnTop);
     f("window_opacity", s.windowOpacity);
     f("julia_preview", s.juliaPreview);
@@ -74,6 +77,8 @@ bool Settings::load(const QString& path)
     antiAliasing = std::clamp(antiAliasing, 1, 4);
     zoomSpeedPct = std::clamp(zoomSpeedPct, 25, 400);
     zooming = std::clamp(zooming, 0, 4);
+    leftColumnWidth = std::clamp(leftColumnWidth, 0, 2000);
+    rightColumnWidth = std::clamp(rightColumnWidth, 0, 2000);
     return true;
 }
 
@@ -97,6 +102,9 @@ void Settings::resetView()
     cardsRight.clear();
     cardsOneColumn.clear();
     lockCards = d.lockCards;
+    lockedCards.clear();
+    leftColumnWidth = 0;
+    rightColumnWidth = 0;
     alwaysOnTop = d.alwaysOnTop;
     windowOpacity = d.windowOpacity;
     juliaPreview = d.juliaPreview;

@@ -6,6 +6,7 @@
 #include "FractalView.h"
 #include "Language.h"
 #include "MovieSink.h"
+#include "PanelEdge.h"
 #include "Themes.h"
 #include "Widgets.h"
 
@@ -17,7 +18,9 @@
 
 #include "PaletteEditor.h"
 
+#include <QAbstractButton>
 #include <QPainter>
+#include <QSvgRenderer>
 #include <QSignalBlocker>
 
 #include <QAction>
@@ -279,6 +282,9 @@ void MainWindow::buildMenus()
         for (const QString& c : m_cards.keys()) setCardOpen(c, !m_s.foldedCards.contains(c), false);
         arrangeCards();
         if (m_lockCardsAct) m_lockCardsAct->setChecked(m_s.lockCards);
+        for (const QString& name : std::as_const(m_cardOrder)) setCardLocked(name, cardLocked(name), false);   // padlocks
+        setColumnWidth(false, columnWidth(false), false);
+        setColumnWidth(true, columnWidth(true), false);
         applyTheme();
         applyOpacity();
         log(T("Settings are back to their defaults."));
@@ -539,6 +545,7 @@ void MainWindow::buildMenus()
     connect(m_lockCardsAct, &QAction::toggled, this, [this](bool on) {
         m_s.lockCards = on;
         if (m_cardMover) m_cardMover->setLocked(on);
+        for (const QString& name : std::as_const(m_cardOrder)) updateLock(name);   // the padlocks show it too
         if (m_lockCardsBox) m_lockCardsBox->setChecked(on);   // the box in the header shows the same
         saveSettingsSoon();
     });
@@ -570,6 +577,9 @@ void MainWindow::buildMenus()
         for (const QString& c : m_cards.keys()) setCardOpen(c, !m_s.foldedCards.contains(c), false);
         arrangeCards();
         if (m_lockCardsAct) m_lockCardsAct->setChecked(m_s.lockCards);
+        for (const QString& name : std::as_const(m_cardOrder)) setCardLocked(name, cardLocked(name), false);   // padlocks
+        setColumnWidth(false, columnWidth(false), false);
+        setColumnWidth(true, columnWidth(true), false);
         applyOpacity();
         saveSettingsSoon();
     });
@@ -686,6 +696,44 @@ QToolButton* MainWindow::linkButton(const QString& text)
     return b;
 }
 
+namespace {
+// A card's padlock, left of its Hide/Show link, as YT Arch's: open and muted while the card can be dragged, shut and
+// in the accent color while it is locked on its own, shut and greyed while Lock Cards keeps every card still. Drawn
+// from an SVG in the theme's colors (the palette), so a theme change repaints it.
+class CardLock : public QAbstractButton {
+public:
+    explicit CardLock(QWidget* parent = nullptr) : QAbstractButton(parent)
+    {
+        setObjectName(QStringLiteral("cardLock"));
+        setCheckable(true);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setAttribute(Qt::WA_Hover);   // repainted when the pointer comes and goes
+        setFixedSize(20, 20);
+    }
+    bool all = false;                 // Lock Cards is on
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        const bool shut = isChecked() || all;
+        QColor c = palette().color(QPalette::PlaceholderText);   // the theme's muted text
+        if ((isChecked() && !all) || (isEnabled() && underMouse())) c = palette().color(QPalette::Highlight);   // its accent
+        const QString shape = shut ? QStringLiteral("<rect x='5' y='11' width='14' height='9.5' rx='2'/><path d='M8 11V8a4 4 0 018 0v3'/>")
+                                   : QStringLiteral("<rect x='5' y='11' width='14' height='9.5' rx='2'/><path d='M8 11V8a4 4 0 017.6-1.7'/>");
+        const QString svg = QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%1' "
+                                           "stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>%2</svg>")
+                                .arg(c.name(), shape);
+        QSvgRenderer r(svg.toUtf8());
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        if (!isEnabled()) p.setOpacity(0.7);
+        const qreal s = 16;
+        r.render(&p, QRectF((width() - s) / 2.0, (height() - s) / 2.0, s, s));
+    }
+};
+}  // namespace
+
 QFrame* MainWindow::makeCard(const QString& title, QVBoxLayout** body)
 {
     auto* frame = new QFrame;
@@ -693,11 +741,13 @@ QFrame* MainWindow::makeCard(const QString& title, QVBoxLayout** body)
     auto* lay = new QVBoxLayout(frame);
     lay->setContentsMargins(14, 10, 14, 12);
     lay->setSpacing(8);
-    auto* head = new QHBoxLayout;
+    // The title row: a drag from it moves the card (CardMover); only Hide / Show fold it.
+    auto* headRow = new QWidget;
+    auto* head = new QHBoxLayout(headRow);
+    head->setContentsMargins(0, 0, 0, 0);
     auto* t = new QLabel(Tname(title));   // the title is the card's key (settings, tests); shown in the app's language
     t->setObjectName(QStringLiteral("cardTitle"));
-    head->addWidget(t);
-    head->addStretch();
+    head->addWidget(t, 1);
     static const QStringList resettable = {QStringLiteral("FRACTAL"), QStringLiteral("COLOR"), QStringLiteral("SINE WAVES"),
                                            QStringLiteral("LIGHTING"), QStringLiteral("EDGES"), QStringLiteral("INTERIOR"),
                                            QStringLiteral("EFFECTS"), QStringLiteral("SPHERE")};
@@ -707,25 +757,65 @@ QFrame* MainWindow::makeCard(const QString& title, QVBoxLayout** body)
         reset->setToolTip(T("Puts this card's settings back to their defaults. Undo (Ctrl+Z) brings yours back."));
         connect(reset, &QToolButton::clicked, this, [this, title] { resetCard(title); });
         head->addWidget(reset);
-        head->addSpacing(10);
+        head->addSpacing(6);
     }
+    auto* lock = new CardLock;
+    lock->setProperty("testId", QStringLiteral("lock ") + title);
+    head->addWidget(lock);
     auto* toggle = linkButton(T("Hide ▾"));
     toggle->setProperty("testId", QStringLiteral("fold ") + title);
     head->addWidget(toggle);
-    lay->addLayout(head);
+    lay->addWidget(headRow);
     auto* b = new QWidget;
     auto* bl = new QVBoxLayout(b);
     bl->setContentsMargins(0, 0, 0, 0);
     bl->setSpacing(8);
     lay->addWidget(b, 1);
     *body = bl;
-    m_cards.insert(title, {frame, b, toggle});
+    m_cards.insert(title, {frame, b, toggle, headRow, lock});
     m_cardOrder << title;
     connect(toggle, &QToolButton::clicked, this, [this, title] {
         const Card& c = m_cards[title];
         setCardOpen(title, !c.body->isVisibleTo(c.frame));
     });
+    connect(lock, &QAbstractButton::clicked, this, [this, title] { setCardLocked(title, !cardLocked(title)); });
+    updateLock(title);
     return frame;
+}
+
+void MainWindow::setCardLocked(const QString& name, bool locked, bool save)
+{
+    if (!m_cards.contains(name)) return;
+    const bool was = cardLocked(name);
+    m_s.lockedCards.removeAll(name);
+    if (locked) m_s.lockedCards << name;
+    if (m_cardMover) m_cardMover->setCardLocked(name, locked);
+    updateLock(name);
+    if (save && was != locked) saveSettingsSoon();
+}
+
+void MainWindow::updateLock(const QString& name)
+{
+    auto* lock = static_cast<CardLock*>(m_cards.value(name).lock);
+    if (!lock) return;
+    const bool all = m_cardMover ? m_cardMover->locked() : m_s.lockCards;
+    const bool own = cardLocked(name);
+    lock->all = all;
+    lock->setChecked(own);
+    lock->setEnabled(!all);   // Lock Cards wins while it is on; each card's own lock comes back after
+    if (all) {
+        lock->setToolTip(T("Lock Cards is on: every card stays where it is (View > Lock Cards, or the box at the top of "
+                           "the window)."));
+        lock->setAccessibleName(T("Card Locked"));
+    } else if (own) {
+        lock->setToolTip(T("Locked in place: this card can't be dragged, and the other cards move around it. Click to "
+                           "unlock it."));
+        lock->setAccessibleName(T("Unlock Card"));
+    } else {
+        lock->setToolTip(T("Lock this card in place: it can't be dragged, and the other cards move around it."));
+        lock->setAccessibleName(T("Lock Card"));
+    }
+    lock->update();
 }
 
 void MainWindow::setCardOpen(const QString& name, bool open, bool save)
@@ -750,9 +840,70 @@ bool MainWindow::cardOpen(const QString& name) const
 
 void MainWindow::updateStretch()
 {
-    // Folded cards stack at the top; the spare height goes below the last card.
-    for (QVBoxLayout* col : {m_leftCol, m_rightCol})
-        if (col && col->count() > 0) col->setStretch(col->count() - 1, 1);
+    // As YT Arch: the cards with a list or a log take the spare height of their column while open, in whichever
+    // column they are (the Gallery four parts of it, Places and Activity one each); without one open in a column,
+    // the spare height goes below its last card.
+    static const QStringList tall = {QStringLiteral("GALLERY"), QStringLiteral("PLACES"), QStringLiteral("ACTIVITY")};
+    for (QVBoxLayout* col : {m_leftCol, m_rightCol}) {
+        if (!col || col->count() == 0) continue;
+        bool anyTall = false;
+        for (auto it = m_cards.cbegin(); it != m_cards.cend(); ++it) {
+            const int at = col->indexOf(it->frame);
+            if (at < 0) continue;
+            // (Not "hidden" as a test: a card sliding to its place is hidden behind its picture for a moment.)
+            const bool grows = tall.contains(it.key()) && cardOpen(it.key());
+            col->setStretch(at, grows ? (tall.indexOf(it.key()) == 0 ? 4 : 1) : 0);
+            anyTall = anyTall || grows;
+        }
+        // (The stretch at the end of the column, after the cards.)
+        QLayoutItem* last = col->itemAt(col->count() - 1);
+        if (last && !last->widget()) col->setStretch(col->count() - 1, anyTall ? 0 : 1);
+    }
+}
+
+int MainWindow::columnWidth(bool right) const
+{
+    const int saved = right ? m_s.rightColumnWidth : m_s.leftColumnWidth;
+    return clampColumn(right, saved > 0 ? saved : kColumnWidth);
+}
+
+int MainWindow::clampColumn(bool right, int px) const
+{
+    // At least what the column's cards need side by side (with the scroll bar), never less than 300; at most what
+    // leaves the picture 400 pixels between the columns.
+    QScrollArea* area = right ? qobject_cast<QScrollArea*>(m_rightScroll) : m_leftScroll;
+    int least = 300;
+    if (area && area->widget()) {
+        const int need = area->widget()->minimumSizeHint().width() + area->verticalScrollBar()->sizeHint().width();
+        least = std::clamp(need, 300, kColumnWidth);
+    }
+    int most = 900;
+    QWidget* body = m_leftScroll ? m_leftScroll->parentWidget() : nullptr;
+    if (body && body->isVisible() && body->layout()) {
+        const QMargins mg = body->layout()->contentsMargins();
+        const int gaps = body->layout()->spacing() * (m_s.cardsBothSides ? 2 : 1);
+        const int other = (m_s.cardsBothSides && m_rightScroll) ? (right ? m_leftScroll->width() : m_rightScroll->width()) : 0;
+        most = std::min(most, body->width() - mg.left() - mg.right() - gaps - other - 410);   // (the picture's frame too)
+    }
+    return std::clamp(px, least, std::max(least, most));
+}
+
+void MainWindow::setColumnWidth(bool right, int px, bool save)
+{
+    QWidget* area = right ? m_rightScroll : static_cast<QWidget*>(m_leftScroll);
+    if (!area) return;
+    const int w = clampColumn(right, px);
+    if (area->minimumWidth() != w || area->maximumWidth() != w) {
+        area->setFixedWidth(w);
+        if (QWidget* parent = area->parentWidget(); parent && parent->layout()) parent->layout()->activate();
+    }
+    if (!save) return;
+    int& kept = right ? m_s.rightColumnWidth : m_s.leftColumnWidth;
+    const int keep = w == kColumnWidth ? 0 : w;   // the usual width isn't written down
+    if (kept != keep) {
+        kept = keep;
+        saveSettingsSoon();
+    }
 }
 
 namespace {
@@ -1183,6 +1334,7 @@ void MainWindow::buildUi()
     QScrollArea* scroll = makeColumn(&m_leftCol);
     QScrollArea* rightScroll = makeColumn(&m_rightCol);
     m_rightScroll = rightScroll;
+    m_leftScroll = scroll;
     m_leftCol->addWidget(buildFractalCard());
     {
         // Buddhabrot: shown only for that type.
@@ -1397,8 +1549,12 @@ void MainWindow::buildUi()
     m_cardMover = new CardMover(this);
     m_cardMover->addColumn(m_leftCol, m_leftCol->parentWidget(), scroll);
     m_cardMover->addColumn(m_rightCol, m_rightCol->parentWidget(), rightScroll);
-    for (const QString& name : std::as_const(m_cardOrder)) m_cardMover->addCard(m_cards[name].frame);
+    for (const QString& name : std::as_const(m_cardOrder)) {
+        m_cardMover->addCard(m_cards[name].frame, name, m_cards[name].head);
+        m_cardMover->setCardLocked(name, cardLocked(name));
+    }
     m_cardMover->setLocked(m_s.lockCards);
+    for (const QString& name : std::as_const(m_cardOrder)) updateLock(name);
     connect(m_cardMover, &CardMover::moved, this, [this] { cardsMoved(); });
     bl->addWidget(scroll);
 
@@ -1426,6 +1582,21 @@ void MainWindow::buildUi()
     bl->addWidget(rightScroll);
     arrangeCards();
     outer->addWidget(bodyW, 1);
+    // The columns' inner edges, beside the picture: dragged, the column gets wider or narrower at once and the width
+    // is kept; double-click (or right-click, Reset Column Width): the usual width.
+    auto edge = [this](bool right) {
+        auto* e = new PanelEdge(right ? m_rightScroll : static_cast<QWidget*>(m_leftScroll),
+                                right ? PanelEdge::Side::Left : PanelEdge::Side::Right, 12,
+                                right ? "rightColumnEdge" : "leftColumnEdge");
+        e->moving = [this, right](int px) { setColumnWidth(right, px, false); };
+        e->done = [this, right](int px) { setColumnWidth(right, px, true); };
+        e->reset = [this, right] { setColumnWidth(right, kColumnWidth, true); };
+        return e;
+    };
+    m_leftEdge = edge(false);
+    m_rightEdge = edge(true);
+    m_leftScroll->setFixedWidth(m_s.leftColumnWidth > 0 ? m_s.leftColumnWidth : kColumnWidth);
+    rightScroll->setFixedWidth(m_s.rightColumnWidth > 0 ? m_s.rightColumnWidth : kColumnWidth);
 
     // Bottom bar
     auto* bottom = new QFrame;

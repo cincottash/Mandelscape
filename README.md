@@ -99,7 +99,11 @@ spirals a trillion and 10³⁰ times in. **Save to Gallery…** (Ctrl+G) keeps t
 the list; right-click it to rename or remove it.
 
 The cards beside the picture can be dragged to another place, in their column or the other one: pick one up by
-its title. **Lock Cards** (at the top of the window, and in the View menu) keeps them where they are.
+its title. A see-through copy follows the pointer, the card shows faint where it will land, and the others slide
+aside. Each card's **padlock** keeps that card in its place while the others move around it; **Lock Cards** (at the
+top of the window, and in the View menu) keeps them all where they are. The Gallery, Places and Activity grow to
+fill the spare height of their column. Drag a column's inner edge, beside the picture, to make it wider or
+narrower; double-click the edge for its usual width.
 
 **Places** holds just spots to explore: opening one keeps the colors you're using. Add… saves the spot on screen.
 

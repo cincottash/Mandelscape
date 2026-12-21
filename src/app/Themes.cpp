@@ -82,7 +82,7 @@ QFrame#header, QFrame#bottomBar { background: @card; border: none; }
 QFrame#header { border-bottom: 1px solid @border; }
 QFrame#bottomBar { border-top: 1px solid @border; }
 QFrame#card { background: @card; border: 1px solid @border; border-radius: 8px; }
-QFrame#dropSpot { background: transparent; border: 2px dashed @accent; border-radius: 8px; }
+QFrame#dropSpot { background: transparent; border: none; }
 QFrame#card QLabel, QFrame#card QCheckBox, QFrame#card QRadioButton { background: transparent; }
 QLabel#appTitle { font-size: 13pt; font-weight: 600; }
 QLabel#cardTitle { color: @muted; font-size: 8.5pt; font-weight: 700; letter-spacing: 0.6px; }

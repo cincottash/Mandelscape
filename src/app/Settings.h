@@ -21,6 +21,9 @@ struct Settings {
     QStringList cardsLeft, cardsRight;   // with the cards on both sides
     QStringList cardsOneColumn;          // with every card on the left
     bool lockCards = false;              // View > Lock Cards: dragging a card does nothing
+    QStringList lockedCards;             // cards locked one by one (their padlock), by title in English capitals
+    int leftColumnWidth = 0;             // the card columns' dragged widths in pixels; 0: the usual width
+    int rightColumnWidth = 0;
     bool alwaysOnTop = false;
     int windowOpacity = 100;          // 30..100 %
     bool juliaPreview = false;        // the Julia set of the point under the pointer, in a corner
