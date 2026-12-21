@@ -95,6 +95,26 @@ struct ColorTarget {
     bool fixed = false;           // drawn as it is while the view moves (the picture is on a ball)
     int divisor = 1;              // the raw frame's: 1 = full resolution (set by the caller)
     bool mips = false;            // smaller copies exist, for drawing it shrunk without shimmer
+    int samples = 1;              // its pixels per pixel of the picture it was made for, per side: over 1 when it
+                                  // keeps every anti-aliasing sample (zoomed in that far it is still pixel-sharp)
+    bool plain = false;           // without the color adjustments and effects: the screen adds them (ScreenLook)
+    int ss = 1;                   // the anti-aliasing it was computed with (samples per pixel side)
+    quint64 usedAt = 0;           // when it was last drawn (RenderCore's count of screens), for the kept pictures
+};
+
+// What the screen adds to the window's pictures as it draws them: the adjustments and effects that belong to the
+// finished picture, not to its samples. The values are ColorParams'; the defaults change nothing.
+struct ScreenLook {
+    double hue = 0, saturation = 1, brightness = 0, contrast = 1, gamma = 1;
+    double vignette = 0, grain = 0;
+    bool sharpen = false;         // a magnified picture is sharpened (no halos), the more the more it is magnified
+};
+
+// How colorize() leaves a picture.
+enum class Coloring {
+    Finished,       // everything in it, as a saved picture
+    Plain,          // without the adjustments and effects (the screen adds them)
+    PlainSamples,   // the same, and every sample kept as a pixel of its own
 };
 
 class GpuEngine : protected QOpenGLFunctions_4_3_Core {
@@ -155,7 +175,7 @@ public:
     // Colors the raw frame into the target (sized to the frame's out size). `whole` and `origin` place it in a
     // larger picture drawn in pieces (an export), so patterns tied to pixel positions line up; empty = the frame.
     void colorize(const RawFrame& raw, const core::ColorParams& c, double timeSeconds, ColorTarget& target,
-                  QSize whole = {}, QPoint origin = {});
+                  QSize whole = {}, QPoint origin = {}, Coloring how = Coloring::Finished);
     // Draws the picture into the currently bound framebuffer, following the current view. `over`: on top of what
     // was drawn before (nothing outside the picture) instead of filling the rest with the background.
     // The effects that span the whole picture (vignette, grain, bloom) belong to the screen, not to the pictures
@@ -167,9 +187,9 @@ public:
     void beginScreen(int w, int h);
     void endScreen(const core::ColorParams& c);
     // `vignette` and `grain` are the screen's (ColorParams' values): pictures made for the window don't carry them.
-    // `opacity`: drawn over, how much of the picture shows (1 = all of it).
+    // `opacity`: drawn over, how much of the picture shows (1 = all of it). `look`: what the screen adds to it.
     void display(const ColorTarget& picture, const core::View& current, int screenW, int screenH, const QColor& bg,
-                 bool over = false, double vignette = 0.0, double grain = 0.0, double opacity = 1.0);
+                 bool over = false, const ScreenLook& look = {}, double opacity = 1.0);
     QImage readTarget(const ColorTarget& t);
     // The raw numbers of a frame (4 floats per raw pixel, row 0 at the top): which = 0 or 1. For tests.
     std::vector<float> readRaw(const RawFrame& f, int which);
@@ -252,6 +272,9 @@ private:
     // The slowest a pixel-iteration was seen to take lately (ms), fading: sizes each round of dispatches so it takes
     // about the time the caller has, and the screen keeps its 60 pictures a second while a slow picture is computed.
     double m_msPerWork = -1;
+    // How much of the estimated work a round gets (1 = all): cut when a round ran longer than the time it was given
+    // (the estimate was too low for those pixels), raised again as rounds leave time over.
+    double m_roundShare = 1.0;
 };
 
 }  // namespace render

@@ -7,6 +7,13 @@ uniform sampler2D uRaw0;      // mu (-1 inside), distance (raw px), normal.xy
 uniform sampler2D uRaw1;      // |z| when it first passed 2, angle, stripes, inside value
 uniform sampler2D uPalette;   // 1024 x 1, repeating, with its smaller (averaged) copies
 uniform int uSS;
+// Over 1: the target keeps every sample as a pixel of its own (uSS is 1 then), uDown of them per side to a pixel of
+// the picture they were made for. The window keeps its pictures that way: zoomed in up to uDown times they still
+// show a computed sample per screen pixel, and the screen averages them where they are drawn smaller.
+uniform int uDown;
+// The colors as they are, before the adjustments and the effects, and not cut off at white (a float target): the
+// screen adds those to the averaged samples (display.frag), as this shader does for a saved picture.
+uniform bool uPlain;
 uniform ivec2 uRawSize;       // the raw frame's size (its texture may be larger)
 uniform bool uFilter;         // average the palette over each pixel's width (off only in tests, for comparison)
 uniform ivec2 uOutSize;       // the whole picture's size in pixels
@@ -92,7 +99,7 @@ vec3 shade(vec3 col, vec2 nrm, bool inside, float strength)
 // Where in the palette a sample's color is taken (styles other than moire), before fract().
 float paletteCoord(vec4 r0, vec4 r1)
 {
-    if (uStyle == 3) return log2(max(r0.y / float(uSS), 1.0e-6)) * 0.25 * uDensity + uOffset;
+    if (uStyle == 3) return log2(max(r0.y / float(uSS * uDown), 1.0e-6)) * 0.25 * uDensity + uOffset;
     if (uStyle == 4) return r1.z * uDensity + uOffset;
     if (uStyle == 5) return r1.y / TAU * uDensity + uOffset;
     if (uStyle == 6) return -log2(max(r1.z, 1.0e-12)) * 0.25 * uDensity + uOffset;
@@ -170,7 +177,7 @@ vec3 sampleColor(ivec2 rawPx, ivec2 outPx)
     // The light fades out where the surface turns too fast for the pixels (its average there is about no light).
     col = shade(col, r0.zw, false, uLightStrength * (1.0 - smoothstep(0.08, 0.6, bend)));
     if (uEdgeGlow > 0.0) {
-        float de = r0.y / float(uSS);
+        float de = r0.y / float(uSS * uDown);
         float g = uEdgeGlow * exp(-de / max(uEdgeWidth, 0.05));
         col = mix(col, uEdgeColor, clamp(g, 0.0, 1.0));
     }
@@ -187,11 +194,15 @@ float hash(vec2 p)
 void main()
 {
     ivec2 localPx = ivec2(gl_FragCoord.xy);
-    ivec2 outPx = localPx + uOrigin;   // the pixel within the whole picture (exports are drawn in pieces)
+    ivec2 outPx = localPx / uDown + uOrigin;   // the pixel within the whole picture (exports are drawn in pieces)
     vec3 acc = vec3(0.0);
     for (int j = 0; j < uSS; ++j)
         for (int i = 0; i < uSS; ++i) acc += sampleColor(localPx * uSS + ivec2(i, j), outPx);
     vec3 col = acc / float(uSS * uSS);
+    if (uPlain) {
+        fragColor = vec4(col, 1.0);
+        return;
+    }
 
     // Effects, in order: hue, saturation, contrast and brightness, gamma, vignette, grain.
     if (uHue != 0.0) {

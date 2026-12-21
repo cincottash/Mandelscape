@@ -18,6 +18,9 @@
 #include <QTimer>
 
 class CardMover;
+class PanelEdge;
+class QAbstractButton;
+class QScrollArea;
 class FractalView;
 class SliderRow;
 class ColorButton;
@@ -73,6 +76,9 @@ public:
     bool recordZoomTo(const RecordSettings& s, const QString& path, QString* error,
                       const std::function<bool(int, int)>& progress = {});
     void setAutopilot(bool on);
+    // View > Zooming: gives the picture the settings' choice (Settings::zooming, zoomFade).
+    void applyZooming();
+    void syncZoomingMenu();   // the menu shows the settings' choice, and the picture gets it
     // Live recording (Record Zoom's "What's on Screen, Live"): starts with these settings and file, or stops and
     // keeps the movie. False with the reason in `error` if it couldn't.
     bool startLiveRecording(const RecordSettings& s, const QString& path, QString* error);
@@ -114,6 +120,15 @@ public:
     CardMover* cardMover() const { return m_cardMover; }
     QStringList cardsInColumn(bool right) const;
     QFrame* cardFrame(const QString& name) const { return m_cards.value(name).frame; }
+    // A card's padlock: locked on its own, it can't be dragged and the other cards move around it.
+    void setCardLocked(const QString& name, bool locked, bool save = true);
+    bool cardLocked(const QString& name) const { return m_s.lockedCards.contains(name); }
+    QAbstractButton* cardLock(const QString& name) const { return m_cards.value(name).lock; }
+    // The card columns' widths (dragged by their inner edges; 0 or the usual width is the usual width).
+    static constexpr int kColumnWidth = 400;
+    int columnWidth(bool right) const;
+    void setColumnWidth(bool right, int px, bool save);
+    PanelEdge* columnEdge(bool right) const { return right ? m_rightEdge : m_leftEdge; }
     // File > Settings > Language: kept at once; offers to restart in it (the window closes, main() starts the app again).
     void chooseLanguage(const QString& code);
     struct Restart { QString program; QStringList args; };
@@ -129,13 +144,15 @@ protected:
     bool eventFilter(QObject* watched, QEvent* e) override;
 
 private:
-    struct Card { QFrame* frame; QWidget* body; QToolButton* toggle; };
+    struct Card { QFrame* frame; QWidget* body; QToolButton* toggle; QWidget* head; QAbstractButton* lock; };
 
     void buildMenus();
     void buildUi();
     QFrame* makeCard(const QString& title, QVBoxLayout** body);
     QToolButton* linkButton(const QString& text);
     void updateStretch();
+    void updateLock(const QString& name);   // its padlock shows its own lock, or Lock Cards
+    int clampColumn(bool right, int px) const;
     QWidget* buildFractalCard();
     QWidget* buildColorCard();
     QGridLayout* sliderGrid(const char* card, QVBoxLayout* into);
@@ -216,6 +233,9 @@ private:
     QVBoxLayout* m_leftCol = nullptr;
     QVBoxLayout* m_rightCol = nullptr;
     QWidget* m_rightScroll = nullptr;
+    QScrollArea* m_leftScroll = nullptr;
+    PanelEdge* m_leftEdge = nullptr;    // the left column's right edge, dragged: its width
+    PanelEdge* m_rightEdge = nullptr;   // the right column's left edge
     QStringList m_cardOrder;            // every card, in its one-column order
     QHash<QString, Card> m_cards;
     QHash<QString, SliderRow*> m_rows;
@@ -304,6 +324,9 @@ private:
     QAction* m_juliaPreviewAct = nullptr;
     QAction* m_onTopAct = nullptr;
     QActionGroup* m_aaGroup = nullptr;
+    QActionGroup* m_zoomingGroup = nullptr;   // View > Zooming
+    QAction* m_zoomFadeAct = nullptr;
+    QAction* m_zoomSharpenAct = nullptr;
     QAction* m_backAct = nullptr;
     QAction* m_forwardAct = nullptr;
     QHash<int, bool> m_effectsDefault;

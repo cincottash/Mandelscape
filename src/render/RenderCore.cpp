@@ -175,6 +175,37 @@ RenderCore::~RenderCore()
     m_gpu.freeFrame(m_frames[1]);
     m_gpu.freeTarget(m_picture);
     m_gpu.freeTarget(m_under);
+    for (ColorTarget& t : m_kept) m_gpu.freeTarget(t);
+}
+
+void RenderCore::setZoomOptions(const ZoomOptions& o)
+{
+    const bool samples = o.keepSamples != m_zoom.keepSamples;
+    m_zoom = o;
+    m_zoom.aheadLevels = std::clamp(o.aheadLevels, 0, 3);
+    if (samples) m_colorsDirty = true;   // the picture is colored again, at the other resolution
+    if (!m_zoom.history && m_zoom.aheadLevels == 0 && !m_zoom.behind) forgetKept();
+    if (m_activeAhead) m_passActive = m_activeAhead = false;
+}
+
+void RenderCore::setAnchor(double u, double v)
+{
+    if (!std::isfinite(u) || !std::isfinite(v)) return;
+    m_anchorU = u;
+    m_anchorV = v;
+}
+
+void RenderCore::forgetKept()
+{
+    for (ColorTarget& t : m_kept) t.valid = false;
+    m_aheadFailed.clear();
+}
+
+int RenderCore::keptPictures() const
+{
+    int n = 0;
+    for (const ColorTarget& t : m_kept) n += t.valid ? 1 : 0;
+    return n;
 }
 
 void RenderCore::setFractal(const core::FractalParams& f)
@@ -190,8 +221,12 @@ void RenderCore::setFractal(const core::FractalParams& f)
         m_glitchRetries = 0;
         m_reuseFromRefId = m_nextRefId;   // the old pictures show another fractal (a Julia seed isn't in the pass)
         m_stale = true;
+        m_aheadIter = 0;
     }
-    if (formula || iters) m_dirty = true;
+    if (formula || iters) {
+        m_dirty = true;
+        forgetKept();   // they show another fractal, or another iteration limit
+    }
 }
 
 void RenderCore::setColors(const core::ColorParams& c)
@@ -249,6 +284,13 @@ int RenderCore::maxIterationsFor(const core::View& v) const
     int it = baseIterations(v);
     // What the last pictures needed, while the view stays about as deep (zooming far out forgets it).
     if (m_autoIter > 0 && v.scale.log2Abs() < m_autoIterScaleLog2 + 3.0) it = std::max(it, m_autoIter);
+    // What a picture computed ahead needed, for views about as deep as it and on it (the view arriving there uses
+    // the same limit; a view elsewhere at that depth has nothing to do with it).
+    if (m_aheadIter > 0 && std::fabs(v.scale.log2Abs() - m_aheadIterView.scale.log2Abs()) < 0.75) {
+        double x = 0, y = 0;
+        middleIn(m_aheadIterView, v, &x, &y);
+        if (std::fabs(x) < double(std::max(1, m_w)) / double(std::max(1, m_h)) && std::fabs(y) < 1.0) it = std::max(it, m_aheadIter);
+    }
     return std::clamp(it, core::FractalParams::kMinIterations, core::FractalParams::kMaxIterations);
 }
 
@@ -490,6 +532,7 @@ void RenderCore::retryGlitches(const RawFrame& f, quint64 pixels)
         planePoint(f.view, f.rawW, f.rawH, x + 0.5, y + 0.5, &px, &py);
         requestReference(f.view, maxIterationsFor(f.view), f.outW, f.outH, false, &px, &py);
         m_reuseFromRefId = m_nextRefId;   // the pictures made so far hold the glitches: compute them again
+        forgetKept();
     } else if (s.glitches == 0) {
         m_glitchRetries = 0;
     }
@@ -544,6 +587,7 @@ bool RenderCore::shiftStep(const RawFrame& front, const PassParams& want, int dx
         m_frames[m_back].refId = m_ref.id;
         m_frames[m_back].divisor = 1;
         m_passActive = m_activeShift = true;
+        m_activeAhead = false;
         m_activePass = p;
         m_activeDivisor = 1;
         m_activeSS = front.ss;
@@ -650,6 +694,8 @@ bool RenderCore::buddhaStep(double budgetMs, bool moving)
         m_paletteRevision = core::paletteRevision();
         m_colorsDirty = true;
     }
+    if (m_colorsDirty) forgetKept();   // the kept pictures have the colors they were made in
+    m_activeAhead = false;
     int cw = 0, ch = 0;
     const core::View cv = buddhaCountView(m_view, &cw, &ch);
     const BuddhaParams want = buddhaParams(cv, cw, ch);
@@ -783,6 +829,9 @@ bool RenderCore::step(double budgetMs, bool moving)
         m_paletteRevision = core::paletteRevision();
         m_colorsDirty = true;
     }
+    // The kept pictures have the colors they were made in: new colors, or colors that cycle, leave only the newest
+    // (it is colored again from its numbers).
+    if (m_colorsDirty || m_colors.cycleSpeed != 0.0) forgetKept();
 
     // How long a whole picture takes at 1/d of the resolution, and the sharpest one that fits a time.
     const double perPx = m_msPerPixelFull > 0 ? m_msPerPixelFull : 2e-5;
@@ -829,13 +878,26 @@ bool RenderCore::step(double budgetMs, bool moving)
     const int quick = divisorWithin(budgetMs * 0.7);   // done within this screen refresh
     // How well the pictures show where the view is heading, and the screen now: a quick coarse picture is only worth
     // it when the screen has nothing decent (a big zoom at once still shows the picture it started from, sharp).
-    const double shown = frontCurrent ? double(frontDiv) : std::min(blurOf(m_picture), blurOf(m_under));
-    const double onScreen = std::min(blurOf(m_picture, &m_shownView), blurOf(m_under, &m_shownView));
+    const double shown = frontCurrent ? double(frontDiv) : bestBlur();
+    const double onScreen = bestBlur(&m_shownView);
+    // Pixel-sharp all over already, from the pictures kept (zoomed into a picture's own samples, or onto one computed
+    // ahead)? Then nothing hurries: the next picture is the final, anti-aliased one, however long it takes.
+    auto sharpWhole = [&](const core::View& v) {
+        auto ok = [&](const ColorTarget& t) { return showsWhole(t, v) && blurOf(t, &v) <= 1.02; };
+        if (ok(m_picture) || ok(m_under)) return true;
+        for (const ColorTarget& t : m_kept)
+            if (ok(t)) return true;
+        return false;
+    };
+    const bool sharpAlready = m_zoom.keepSamples && !frontCurrent && sharpWhole(m_view) && sharpWhole(m_shownView);
     int wantDiv = 0, wantSS = 1;
     bool cover = false;
     if (moving) {
         if (!(frontCurrent && frontDiv == 1)) {
-            if (shown > kSoftest && onScreen > kSoftest && quick * 1.5 <= shown) {
+            if (sharpAlready) {
+                wantDiv = 1;
+                wantSS = m_ss;
+            } else if (shown > kSoftest && onScreen > kSoftest && quick * 1.5 <= shown) {
                 wantDiv = quick;   // nothing decent on the screen (a jump): something at once
             } else {
                 const int steady = divisorWithin(kMovingFrameMs);
@@ -850,10 +912,12 @@ bool RenderCore::step(double budgetMs, bool moving)
                 // (else: nothing that arrives in time would look better than what is shown)
                 // Zooming out or turning uncovers the rim: a quick picture under the sharp middle until the
                 // real one is there.
-                if (!frontCurrent && !coversView(m_picture) && !coversView(m_under)) {
+                bool covered = coversView(m_picture) || coversView(m_under);
+                for (const ColorTarget& t : m_kept) covered = covered || coversView(t);
+                if (!frontCurrent && !covered) {
                     if (wantDiv == 0) {
                         wantDiv = steady;
-                    } else if (!m_coverDone && quick > wantDiv && estMs(wantDiv, wantSS) > 40.0) {
+                    } else if (quick > wantDiv && estMs(wantDiv, wantSS) > 40.0) {
                         wantDiv = quick;
                         wantSS = 1;
                         cover = true;
@@ -866,7 +930,7 @@ bool RenderCore::step(double budgetMs, bool moving)
             wantDiv = quick;   // nothing decent yet and the full picture takes a while: a quick one first
         } else {
             wantDiv = 1;
-            if (shown <= 1.25 && estMs(1, m_ss) <= kRestDirectMs) wantSS = m_ss;   // straight to the final picture
+            if ((shown <= 1.25 && estMs(1, m_ss) <= kRestDirectMs) || sharpAlready) wantSS = m_ss;   // straight to the final picture
         }
     } else if (frontDiv > 1) {
         wantDiv = 1;
@@ -878,7 +942,11 @@ bool RenderCore::step(double budgetMs, bool moving)
     bool more = m_jobRunning || m_colors.cycleSpeed != 0.0;
     if (wantDiv > 0) {
         const int ow = std::max(1, m_w / wantDiv), oh = std::max(1, m_h / wantDiv);
-        const PassParams p = passParams(m_view, ow, oh, wantSS, maxIt);
+        // A covering picture shows three times the view: the wheel spun out goes on past where it was heading a
+        // moment ago, and the rim must not fall off the picture again at the next notch.
+        core::View passView = m_view;
+        if (cover) passView.zoomAt(0, 0, 1.0 / 3.0);
+        const PassParams p = passParams(passView, ow, oh, wantSS, maxIt);
         // The pass in progress goes on when it is for this view (at least as fine as wanted), or, while the view
         // moves, when it was aimed near where the view is now: its picture is shown moved onto the view, and
         // starting over at every move would never finish one.
@@ -903,11 +971,13 @@ bool RenderCore::step(double budgetMs, bool moving)
             m_activeSS = wantSS;
             m_activeCover = cover;
         }
+        m_activeAhead = false;   // (a picture being computed ahead that is kept on is the view's own from here)
         const double left = std::max(2.0, budgetMs - double(timer.nsecsElapsed()) / 1e6);
         if (m_gpu.continuePass(m_frames[m_back], left)) {
             m_passActive = false;
             m_front = m_back;
             RawFrame& f = m_frames[m_front];
+            if (f.divisor == 1) ++m_picturesComputed;
             if (f.divisor > 1 && f.gpuMs > 0) {
                 // Previews also teach the cost per pixel (scaled: a preview pixel covers several full ones).
                 const double cost = f.gpuMs / (double(f.rawW) * double(f.rawH));
@@ -923,17 +993,178 @@ bool RenderCore::step(double budgetMs, bool moving)
         }
         more = true;
     } else {
-        m_passActive = false;
+        if (!m_activeAhead) m_passActive = false;
         if ((m_colorsDirty || m_colors.cycleSpeed != 0.0) && front && front->complete) recolor(*front);
+        // The view has its final picture and rests: the time goes into pictures computed ahead, so the next zoom
+        // finds its picture made.
+        const bool idle = !moving && frontCurrent && frontDiv == 1 && front->ss >= m_ss && !m_jobRunning
+                          && m_colors.cycleSpeed == 0.0 && !m_picture.fixed;
+        if (idle && aheadStep(budgetMs, timer)) more = true;
+        else if (m_activeAhead) m_passActive = m_activeAhead = false;
     }
     m_dirty = false;
     return more || m_passActive;
 }
 
+bool RenderCore::showsWhole(const ColorTarget& t, const core::View& v) const
+{
+    if (!t.valid || t.h < 1) return false;
+    return viewInside(v, double(std::max(1, m_w)) / double(std::max(1, m_h)), t.view, double(t.w) / double(t.h));
+}
+
+double RenderCore::pixelSize(const ColorTarget& t, const core::View& v) const
+{
+    return (t.view.scale / v.scale).toDouble() * double(std::max(1, m_h)) / double(std::max(1, t.h));
+}
+
+double RenderCore::bestBlur(const core::View* shown) const
+{
+    double best = std::min(blurOf(m_picture, shown), blurOf(m_under, shown));
+    for (const ColorTarget& t : m_kept) best = std::min(best, blurOf(t, shown));
+    return best;
+}
+
+double RenderCore::wholeBlur(const core::View& shown) const
+{
+    double best = 1e9;
+    auto look = [&](const ColorTarget& t) {
+        if (showsWhole(t, shown)) best = std::min(best, blurOf(t, &shown));
+    };
+    look(m_picture);
+    look(m_under);
+    for (const ColorTarget& t : m_kept) look(t);
+    return best;
+}
+
+bool RenderCore::served(const Ahead& target) const
+{
+    if (serves(m_picture, target) || serves(m_under, target)) return true;
+    for (const ColorTarget& t : m_kept)
+        if (serves(t, target)) return true;
+    return false;
+}
+
+std::vector<RenderCore::Ahead> RenderCore::aheadViews() const
+{
+    std::vector<Ahead> out;
+    auto add = [&](double factor, int ss) {
+        core::View v = m_view;
+        v.zoomAt(m_anchorU, m_anchorV, factor);
+        if (sameView(v, m_view)) return;                                // at a limit of the view
+        if (factor > 1.0 && v.scale < minimumScale()) return;           // deeper than the formula goes
+        if (factor < 1.0 && v.scale > core::FloatExp(3.0)) return;      // wider than anyone zooms out
+        out.push_back({v, ss});
+    };
+    // Twice as deep first (the likeliest move), then twice as wide, then deeper still. Last a picture of eight
+    // times the view without anti-aliasing, a quarter of the work: it is under everything when the wheel is spun
+    // out faster than pictures can be made, coarse for a moment where a bare background would show otherwise.
+    if (m_zoom.aheadLevels >= 1) add(2.0, m_ss);
+    if (m_zoom.behind) add(0.5, m_ss);
+    for (int k = 2; k <= m_zoom.aheadLevels; ++k) add(std::exp2(double(k)), m_ss);
+    if (m_zoom.behind) add(0.125, 1);
+    return out;
+}
+
+bool RenderCore::serves(const ColorTarget& t, const Ahead& target) const
+{
+    // As fine as the picture asked for: with the samples kept, `ss` of its pixels to a pixel of the target view.
+    const double fine = (keepsSamples() ? 1.0 / double(target.ss) : 1.0) * 1.02;
+    return t.valid && !t.fixed && t.divisor == 1 && showsWhole(t, target.view) && pixelSize(t, target.view) <= fine;
+}
+
+bool RenderCore::nextAhead(Ahead* target, int* maxIt)
+{
+    if (m_stale) return false;
+    for (const Ahead& a : aheadViews()) {
+        if (served(a)) continue;
+        bool failed = false;
+        for (const core::View& f : m_aheadFailed) failed = failed || nearlySame(f, a.view, m_h);
+        if (failed) continue;
+        // Only with the reference orbit in use: a picture ahead is no reason to compute another one.
+        const int it = maxIterationsFor(a.view);
+        bool tableOnly = false;
+        if (!referenceUsable(a.view, it)) continue;
+        // (A view too wide for the skipping table alone is computed without it, when that is still quick.)
+        if (referenceWanted(a.view, it, m_w, m_h, &tableOnly) && !(tableOnly && it <= 20000)) continue;
+        if (!slotForKept()) return false;   // no room without pushing out a picture that is wanted as much
+        *target = a;
+        *maxIt = it;
+        return true;
+    }
+    return false;
+}
+
+bool RenderCore::aheadStep(double budgetMs, const QElapsedTimer& timer)
+{
+    Ahead ahead;
+    int maxIt = 0;
+    if (!nextAhead(&ahead, &maxIt)) return false;
+    const core::View& target = ahead.view;
+    const PassParams p = passParams(target, m_w, m_h, ahead.ss, maxIt);
+    if (!(m_passActive && m_activeAhead && m_frames[m_back].refId == m_ref.id && samePassContent(p, m_activePass))) {
+        m_back = (m_front == 0) ? 1 : 0;
+        m_gpu.startPass(m_frames[m_back], p);
+        m_frames[m_back].refId = m_ref.id;
+        m_frames[m_back].divisor = 1;
+        m_passActive = m_activeAhead = true;
+        m_activePass = p;
+        m_activeDivisor = 1;
+        m_activeSS = ahead.ss;
+        m_activeCover = false;
+    }
+    const double left = std::max(2.0, budgetMs - double(timer.nsecsElapsed()) / 1e6);
+    if (!m_gpu.continuePass(m_frames[m_back], left)) return true;
+    m_passActive = m_activeAhead = false;
+    const RawFrame& f = m_frames[m_back];
+    ++m_picturesComputed;
+    const quint64 pixels = quint64(f.rawW) * quint64(f.rawH);
+    if (f.stats.glitches > std::max<quint64>(16, pixels / 2000)) {
+        // It needs a reference orbit of its own: left for when the view gets there.
+        if (m_aheadFailed.size() >= 8) m_aheadFailed.erase(m_aheadFailed.begin());
+        m_aheadFailed.push_back(target);
+        return true;
+    }
+    if (m_fractal.autoIterations) {
+        if (const int raised = raisedIterations(f.stats, maxIt, pixels, f.view)) {
+            m_aheadIter = raised;   // again, with the limit that view needs (the view arriving there uses it too)
+            m_aheadIterView = f.view;
+            return true;
+        }
+    }
+    if (ColorTarget* slot = slotForKept()) {
+        m_gpu.colorize(f, pictureColors(), m_time, *slot, {}, {}, coloring());
+        slot->usedAt = ++m_useCount;
+    }
+    return true;
+}
+
+ColorTarget* RenderCore::slotForKept()
+{
+    // As many as fit about half a gigabyte of the graphics card's memory (a picture with its samples and its smaller
+    // copies takes 8 bytes a pixel and a third more), two at least.
+    const double side = keepsSamples() ? double(m_ss) : 1.0;
+    const double bytes = double(m_w) * side * double(m_h) * side * 8.0 * 1.34;
+    const int usable = std::clamp(int(512.0e6 / std::max(bytes, 1.0)), 2, kKept);
+    for (int i = usable; i < kKept; ++i)
+        if (m_kept[i].fbo) m_gpu.freeTarget(m_kept[i]);
+    // An unused one, else the one used longest ago; never one that serves a view pictures are computed ahead for
+    // now (pushing those out for each other would compute them over and over).
+    const std::vector<Ahead> wanted = aheadViews();
+    ColorTarget* oldest = nullptr;
+    for (int i = 0; i < usable; ++i) {
+        ColorTarget& t = m_kept[i];
+        if (!t.valid) return &t;
+        bool needed = false;
+        for (const Ahead& a : wanted) needed = needed || serves(t, a);
+        if (!needed && (!oldest || t.usedAt < oldest->usedAt)) oldest = &t;
+    }
+    return oldest;
+}
+
 void RenderCore::showFrame(const RawFrame& f)
 {
-    makeRoomForPicture();
-    m_gpu.colorize(f, pictureColors(), m_time, m_picture);
+    makeRoomForPicture(&f.view);
+    m_gpu.colorize(f, pictureColors(), m_time, m_picture, {}, {}, coloring());
     m_colorsDirty = false;
     m_stale = false;
 }
@@ -948,7 +1179,7 @@ double RenderCore::layerScore(const ColorTarget& t) const
     return (covers ? 0.0 : 1e10) + std::min(blurOf(t, &m_shownView), 1e9);
 }
 
-void RenderCore::makeRoomForPicture()
+void RenderCore::makeRoomForPicture(const core::View* incoming)
 {
     // The new picture goes on top. Of the two kept, the one that shows the screen better stays underneath, in its
     // slightly older colors if they cycle or just changed: where the new one doesn't reach (it was aimed ahead of a
@@ -956,21 +1187,131 @@ void RenderCore::makeRoomForPicture()
     // zoom one after the other must not push out the one that still covers the screen. Another fractal's is no use.
     if (!(m_under.valid && layerScore(m_under) < layerScore(m_picture))) std::swap(m_picture, m_under);
     if (m_stale) m_under.valid = false;
-    m_topSince.start();
+    // The one that goes (m_picture now) is kept with the others when it may show a view again: a full-resolution
+    // picture in the colors of now, of another view than the new one, that no other picture kept shows as finely.
+    if (m_zoom.history && m_picture.valid && !m_picture.fixed && !m_stale && m_picture.divisor == 1 && !m_colorsDirty
+        && m_colors.cycleSpeed == 0.0 && !(incoming && nearlySame(m_picture.view, *incoming, m_h))) {
+        // (Much the same view: less than a third of a view away and within a factor of 1.4 in size. A drag or a
+        // flight leaves a picture behind many times a second; one per such step is kept.)
+        auto muchTheSame = [&](const core::View& v) {
+            if (std::fabs(v.scale.log2Abs() - m_picture.view.scale.log2Abs()) >= 0.5) return false;
+            double x = 0, y = 0;
+            middleIn(m_picture.view, v, &x, &y);
+            return std::fabs(x) < 0.35 && std::fabs(y) < 0.35;
+        };
+        auto same = [&](const ColorTarget& t) { return t.valid && t.divisor == 1 && t.h >= m_picture.h && muchTheSame(t.view); };
+        bool have = same(m_under) || (incoming && muchTheSame(*incoming));
+        for (const ColorTarget& t : m_kept) have = have || same(t);
+        if (!have) {
+            if (ColorTarget* slot = slotForKept()) {
+                std::swap(m_picture, *slot);   // (its place is taken by the one the slot held: that is overwritten)
+                slot->usedAt = ++m_useCount;
+            }
+        }
+    }
+    // The new one fades in over the others, unless they have other colors than it (new colors show at once).
+    if (m_colorsDirty || m_colors.cycleSpeed != 0.0) m_topSince.invalidate();
+    else m_topSince.start();
 }
 
 double RenderCore::topOpacity() const
 {
-    constexpr double kFadeMs = 300.0;
-    if (!m_fractal.buddhabrot() || !m_under.valid || !m_picture.valid || !m_topSince.isValid()) return 1.0;
-    return std::min(1.0, double(m_topSince.elapsed()) / kFadeMs);
+    // A counted picture (the Buddhabrot's) is scaled to its own brightest pixels, so a new one may be brighter or
+    // darker: it always fades in. The others fade when asked to (ZoomOptions::fade), shorter.
+    if (!m_picture.valid || !m_topSince.isValid()) return 1.0;
+    const double ms = m_fractal.buddhabrot() ? 300.0 : (m_zoom.fade ? 160.0 : 0.0);
+    if (ms <= 0.0) return 1.0;
+    return std::min(1.0, double(m_topSince.elapsed()) / ms);
 }
 
 void RenderCore::recolor(const RawFrame& f)
 {
-    m_gpu.colorize(f, pictureColors(), m_time, m_picture);
+    m_gpu.colorize(f, pictureColors(), m_time, m_picture, {}, {}, coloring());
     if (m_stale) m_under.valid = false;
     m_colorsDirty = false;
+}
+
+ScreenLook RenderCore::lookFor(const ColorTarget& t) const
+{
+    ScreenLook l;
+    if (t.fixed || m_colors.sphereSize > 0) return l;   // a ball carries everything itself
+    l.sharpen = m_zoom.sharpen && t.divisor == 1 && !m_fractal.buddhabrot();   // (not coarse previews or counted noise)
+    l.vignette = m_colors.vignette;
+    l.grain = m_colors.grain;
+    if (t.plain) {
+        l.hue = m_colors.hue;
+        l.saturation = m_colors.saturation;
+        l.brightness = m_colors.brightness;
+        l.contrast = m_colors.contrast;
+        l.gamma = m_colors.gamma;
+    }
+    return l;
+}
+
+std::vector<ColorTarget*> RenderCore::layersFor(const core::View& shown)
+{
+    std::vector<ColorTarget*> out;
+    const double fade = topOpacity();
+    const bool exact = m_picture.valid && !m_picture.fixed && !m_stale && m_picture.divisor == 1
+                       && nearlySame(m_picture.view, shown, m_h);
+    // A ball, another fractal's picture, or the view's own picture come to rest: that picture alone.
+    if (!m_picture.valid || m_picture.fixed || m_stale || (exact && fade >= 1.0)) {
+        out.push_back(&m_picture);
+        return out;
+    }
+    auto add = [&](ColorTarget& t) {
+        if (t.valid && !t.fixed && blurOf(t, &shown) < 1e8) out.push_back(&t);
+    };
+    add(m_under);
+    for (ColorTarget& t : m_kept) add(t);
+    add(m_picture);
+    if (out.empty()) {
+        out.push_back(&m_picture);   // nothing shows the view: the newest, wherever it is
+        return out;
+    }
+    // The coarsest first, each drawn over the ones before; the view's own picture last of all, and the newest after
+    // an equally fine older one.
+    auto coarseness = [&](const ColorTarget* t) {   // in steps of about 1 %, so nearly equal ones count as equal
+        return std::lround(std::log2(std::max(pixelSize(*t, shown), 1e-9)) * 64.0);
+    };
+    std::stable_sort(out.begin(), out.end(), [&](const ColorTarget* a, const ColorTarget* b) {
+        if (exact && (a == &m_picture) != (b == &m_picture)) return b == &m_picture;
+        return coarseness(a) > coarseness(b);
+    });
+    // Everything before the last picture that covers the whole screen is hidden by it (a picture still fading in
+    // doesn't hide what is under it).
+    size_t first = 0;
+    for (size_t i = 0; i < out.size(); ++i)
+        if (showsWhole(*out[i], shown) && !(out[i] == &m_picture && fade < 1.0)) first = i;
+    out.erase(out.begin(), out.begin() + ptrdiff_t(first));
+    if (out.size() > 6) out.erase(out.begin(), out.end() - 6);
+    ++m_useCount;
+    for (ColorTarget* t : out) t->usedAt = m_useCount;
+    return out;
+}
+
+bool RenderCore::drawScreen(const core::View& shown, int w, int h, const QColor& background)
+{
+    const std::vector<ColorTarget*> layers = layersFor(shown);
+    // The bloom spans the whole screen: the pictures are put together first, in a picture of the screen's own.
+    const bool bloom = screenEffects() && m_picture.valid && m_colors.bloom > 0;
+    if (bloom) m_gpu.beginScreen(w, h);
+    const double fade = topOpacity();
+    bool fading = false, covered = false;
+    for (size_t i = 0; i < layers.size(); ++i) {
+        const ColorTarget& t = *layers[i];
+        // A new picture fades in only over pictures that cover the screen: over the background it would be a
+        // dark frame brightening.
+        double opacity = 1.0;
+        if (&t == &m_picture && fade < 1.0 && i > 0 && covered) {
+            opacity = fade;
+            fading = true;
+        }
+        m_gpu.display(t, shown, w, h, background, i > 0, lookFor(t), opacity);
+        covered = covered || showsWhole(t, shown);
+    }
+    if (bloom) m_gpu.endScreen(m_colors);
+    return fading;
 }
 
 core::ColorParams RenderCore::pictureColors() const
@@ -1015,9 +1356,10 @@ double RenderCore::blurOf(const ColorTarget& t, const core::View* shownView) con
 {
     const core::View& v = shownView ? *shownView : m_view;
     if (!t.valid || t.fixed || m_stale || t.h < 1) return 1e9;
-    // Over 1: the picture is magnified. (A full-resolution picture may have more rows than the screen: the
-    // Buddhabrot's margin.)
-    const double r = (t.view.scale / v.scale).toDouble() * (t.divisor == 1 ? double(std::max(1, m_h)) / double(t.h) : 1.0);
+    // Over 1: the picture is magnified, against the view it was made for. (A full-resolution picture may have more
+    // rows than that view's pixels: the Buddhabrot's margin, or every anti-aliasing sample kept as a pixel.)
+    const double r = (t.view.scale / v.scale).toDouble()
+                     * (t.divisor == 1 ? double(std::max(1, m_h)) * double(t.samples) / double(t.h) : 1.0);
     if (!(r > 0.25 && r < 64.0)) return 1e9;
     // The middle of the view must lie on the picture.
     const core::ComplexExp d = v.centerOffsetFrom(t.view.cx, t.view.cy) * (core::FloatExp(1.0) / t.view.scale);
@@ -1026,8 +1368,9 @@ double RenderCore::blurOf(const ColorTarget& t, const core::View* shownView) con
     if (!(std::abs(o) < 1.0 + aspect)) return 1e9;
     const double ca = std::cos(-t.view.angle), sa = std::sin(-t.view.angle);
     if (std::fabs(o.real() * ca - o.imag() * sa) > aspect || std::fabs(o.real() * sa + o.imag() * ca) > 1.0) return 1e9;
-    // Shrunk pictures are sharp, but a picture made for this very view is better: the nearer 1, the better.
-    return r >= 1.0 ? r * t.divisor : t.divisor * (1.0 + 0.25 * (1.0 / r - 1.0));
+    // Shrunk pictures are sharp, but a picture made for this very view is better: the nearer 1, the better. A
+    // picture that keeps its samples stays pixel-sharp until it is magnified past them.
+    return r >= 1.0 ? std::max(1.0, r / double(t.samples)) * t.divisor : t.divisor * (1.0 + 0.25 * (1.0 / r - 1.0));
 }
 
 bool RenderCore::coversView(const ColorTarget& t) const
@@ -1055,8 +1398,11 @@ CoreStatus RenderCore::status() const
     s.lastPassMs = m_lastFullMs;
     s.lastPassW = m_lastFullW;
     s.lastPassH = m_lastFullH;
-    s.refining = m_passActive;
-    s.progress = m_passActive ? m_gpu.passProgress() : 1.0;
+    // (A picture computed ahead isn't the view's: the view is finished while it is made.)
+    s.refining = m_passActive && !m_activeAhead;
+    s.ahead = m_passActive && m_activeAhead;
+    s.screenBlur = m_fractal.buddhabrot() ? 1.0 : std::min(bestBlur(&m_shownView), 64.0);
+    s.progress = s.refining ? m_gpu.passProgress() : 1.0;
     if (m_fractal.buddhabrot()) {
         s.progress = m_buddhaActive ? std::min(1.0, buddhaProgress(m_buddhaSamples, m_gpu.buddhaHits(), m_buddhaKey.w,
                                                                    m_buddhaKey.h, qint64(m_w) * m_h)) : 0.0;
@@ -1108,7 +1454,7 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
     }
     ss = std::clamp(ss, 1, 4);
     // The graphics card's pass state now belongs to this picture: the window's pass in progress starts again after.
-    m_passActive = m_activeShift = false;
+    m_passActive = m_activeShift = m_activeAhead = false;
     core::View v = v0;
     v.fitPrecision();
     m_gpu.setPalette(core::paletteByName(m_colors.palette).sample(1024));

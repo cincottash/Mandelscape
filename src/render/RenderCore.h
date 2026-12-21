@@ -12,6 +12,7 @@
 #include "core/Reference.h"
 #include "core/View.h"
 
+#include <QColor>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QString>
@@ -21,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace render {
 
@@ -34,11 +36,35 @@ struct CoreStatus {
     double lastPassMs = 0;          // graphics-card time of the last full picture
     int lastPassW = 0, lastPassH = 0;
     bool refining = false;          // a pass is in progress
+    bool ahead = false;             // a picture is being computed ahead (the view itself is finished)
+    double screenBlur = 1.0;        // how blurred the screen shows the view now (1 = pixel-sharp)
     double progress = 1.0;          // of the pass in progress
     int previewDivisor = 1;         // 1 = full resolution
     quint32 glitchPixels = 0;
     int referenceLength = 0;
     bool referenceEscaped = false;
+};
+
+// How zooming is kept seamless. A new picture of the view is the same work wherever it is asked for; what differs is
+// what is on the screen meanwhile. Each of these keeps something already computed, so the screen stays sharp while
+// the next picture is made:
+struct ZoomOptions {
+    // The window's pictures keep every anti-aliasing sample as a pixel. Zoomed in up to the anti-aliasing factor
+    // (2 x 2: twice), such a picture still shows one computed sample per screen pixel: no new math, no blur.
+    bool keepSamples = true;
+    // While the view rests, this many pictures are computed ahead, each twice as deep as the one before, around
+    // the anchor (the pointer): zooming in there shows them at once. Each costs as much as the view's own picture.
+    int aheadLevels = 2;
+    // ...and one twice as wide, for zooming out.
+    bool behind = true;
+    // The pictures left behind are kept (a few): zooming back out along the way in shows them at once.
+    bool history = true;
+    // A new picture fades in over the ones that show the view already, instead of replacing them at once.
+    bool fade = true;
+    // A picture shown magnified (a zoom that ran ahead of everything computed) is sharpened meanwhile.
+    bool sharpen = true;
+
+    static ZoomOptions classic() { return {false, 0, false, false, false, false}; }
 };
 
 class RenderCore {
@@ -54,6 +80,22 @@ public:
     // The view on the screen, when it isn't the one set with setView() (that is where a motion is heading): the
     // pictures kept are the ones that show the screen best. setView() sets both.
     void setShownView(const core::View& v) { m_shownView = v; }
+    void setZoomOptions(const ZoomOptions& o);
+    const ZoomOptions& zoomOptions() const { return m_zoom; }
+    // Where a zoom would be aimed (the pointer), in the view's units: the pictures computed ahead are around it.
+    void setAnchor(double u, double v);
+    // Draws the screen into the bound framebuffer: every kept picture that shows `shown`, the coarsest first and
+    // each over the ones before, with the adjustments and effects that belong to the screen. True while a picture
+    // is fading in (draw again soon).
+    bool drawScreen(const core::View& shown, int w, int h, const QColor& background);
+    // How blurred the kept pictures show a view at best (see blurOf).
+    double bestBlur(const core::View* shown = nullptr) const;
+    // The same for the whole of the view, its edges included: the best of the pictures that cover all of it (the
+    // middle may be shown sharper, by a picture computed ahead that doesn't reach the edges).
+    double wholeBlur(const core::View& shown) const;
+    // Testing: the pictures kept beside picture() and under(), and the full-resolution pictures computed so far.
+    int keptPictures() const;
+    int picturesComputed() const { return m_picturesComputed; }
     void setOutputSize(int w, int h);
     void setSupersampling(int ss) { m_ss = std::clamp(ss, 1, 4); }
     void setTime(double seconds) { m_time = seconds; }
@@ -155,9 +197,31 @@ private:
     void afterFullPass(const RawFrame& f);
     void afterShiftedPass(const RawFrame& f);
     void showFrame(const RawFrame& f);   // a finished frame's colors become the newest picture
-    // Before a new picture: which of the two kept goes (the new one takes its place) and which stays underneath.
-    void makeRoomForPicture();
+    // Before a new picture (of view `incoming`, or null): which of the two kept goes (the new one takes its place)
+    // and which stays underneath. The one that goes is kept with the others when it may be of use again.
+    void makeRoomForPicture(const core::View* incoming = nullptr);
     double layerScore(const ColorTarget& t) const;   // how well it shows the screen's view: lower is better
+    // The samples are kept while a picture of them stays under about 260 MB of the graphics card's memory (24
+    // million samples: a 4K window at 2 x 2, or this one at 4 x 4, is past that and keeps plain pictures).
+    bool keepsSamples() const { return m_zoom.keepSamples && double(m_w) * m_h * m_ss * m_ss <= 24.0e6; }
+    Coloring coloring() const { return keepsSamples() ? Coloring::PlainSamples : Coloring::Plain; }
+    ScreenLook lookFor(const ColorTarget& t) const;  // what the screen adds to this picture
+    // A picture's pixel against a screen pixel at view v: 1 = the same size, 0.5 = two of its pixels per screen pixel.
+    double pixelSize(const ColorTarget& t, const core::View& v) const;
+    bool showsWhole(const ColorTarget& t, const core::View& v) const;   // the whole of view v lies on it
+    std::vector<ColorTarget*> layersFor(const core::View& shown);       // what drawScreen draws, in its order
+    // The kept picture to overwrite: an unused one, or the one used longest ago. Null when every one serves a view
+    // pictures are computed ahead for.
+    ColorTarget* slotForKept();
+    struct Ahead { core::View view; int ss = 1; };   // a picture to compute ahead: its view and anti-aliasing
+    std::vector<Ahead> aheadViews() const;           // the likeliest first
+    bool serves(const ColorTarget& t, const Ahead& target) const;
+    void forgetKept();                   // the kept pictures no longer show the fractal or the colors set now
+    // Whether a picture kept already shows the whole of `target` as finely as a picture made for it would.
+    bool served(const Ahead& target) const;
+    // The next picture to compute ahead, if any (false: everything asked for is there, or can't be made now).
+    bool nextAhead(Ahead* target, int* maxIt);
+    bool aheadStep(double budgetMs, const QElapsedTimer& timer);   // true while it has work
     void recolor(const RawFrame& f);     // the newest picture again, in the colors of now
     core::ColorParams pictureColors() const;   // the colors without the effects that belong to the screen
     bool coversView(const ColorTarget& t) const;   // the picture reaches (nearly) every corner of the view
@@ -245,6 +309,17 @@ private:
     bool m_coverDone = false;       // the last finished pass was one: the next is a real picture
     bool m_stale = false;           // the pictures show another fractal than the one set now
     ColorTarget m_picture, m_under;
+    // The other pictures kept: the ones left behind (history) and the ones computed ahead.
+    static constexpr int kKept = 6;
+    ColorTarget m_kept[kKept];
+    ZoomOptions m_zoom;
+    double m_anchorU = 0, m_anchorV = 0;
+    quint64 m_useCount = 0;         // counts the uses of kept pictures (ColorTarget::usedAt: the newest use)
+    bool m_activeAhead = false;     // the pass in progress is a picture computed ahead
+    std::vector<core::View> m_aheadFailed;   // views a picture ahead couldn't be made for (not tried again)
+    int m_aheadIter = 0;            // the iteration limit a picture ahead asked for, and which view it was
+    core::View m_aheadIterView;
+    int m_picturesComputed = 0;
     double m_msPerPixelFull = -1;   // the measured cost of a full-resolution pixel, for preview sizing
     double m_recentCost[3] = {-1, -1, -1};   // of the last full pictures
     unsigned m_recentCostAt = 0;

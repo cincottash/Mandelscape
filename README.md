@@ -66,6 +66,20 @@ vignette, film grain or a sphere. Keep pressing either for new ones; Undo and Ba
 The status line shows the center, the zoom, the iteration limit and how long the picture took. Back and Forward
 step through the views you visited.
 
+**Zooming stays sharp.** A picture of a view costs what it costs, so the app keeps what it has computed and
+computes more before it is asked:
+
+- The picture keeps every anti-aliasing sample (2 × 2: four per pixel). Zoomed in up to twice, it still shows a
+  computed sample for every screen pixel, with no new work.
+- While the picture rests, deeper pictures are computed around the pointer (each twice as deep as the one before)
+  and wider ones for zooming out. Scrolling in there, or out, shows a finished picture at once.
+- The pictures left behind are kept, so the way back out is instant too.
+- The screen is put together from all of them, the finest on top, and a new picture fades in.
+
+**View > Zooming** chooses how far ahead it looks (1 to 3 levels; more uses the graphics card longer while the
+picture rests), **Keep Detail Only** (nothing computed ahead) or **Classic** (as before: the picture is stretched
+and refined afterwards), and turns the fade and the sharpening of stretched pictures on or off.
+
 ## Fractals
 
 **Type** chooses the Mandelbrot set, a Julia set (right-click any point for its Julia set) or the **Buddhabrot**:
@@ -85,7 +99,11 @@ spirals a trillion and 10³⁰ times in. **Save to Gallery…** (Ctrl+G) keeps t
 the list; right-click it to rename or remove it.
 
 The cards beside the picture can be dragged to another place, in their column or the other one: pick one up by
-its title. **Lock Cards** (at the top of the window, and in the View menu) keeps them where they are.
+its title. A see-through copy follows the pointer, the card shows faint where it will land, and the others slide
+aside. Each card's **padlock** keeps that card in its place while the others move around it; **Lock Cards** (at the
+top of the window, and in the View menu) keeps them all where they are. The Gallery, Places and Activity grow to
+fill the spare height of their column. Drag a column's inner edge, beside the picture, to make it wider or
+narrower; double-click the edge for its usual width.
 
 **Places** holds just spots to explore: opening one keeps the colors you're using. Add… saves the spot on screen.
 
@@ -151,7 +169,7 @@ drawn in pieces, so memory is never the limit.
 - **Explore:** Back, Forward, Reset View, Zoom In, Zoom Out, Turn Left, Turn Right, Straighten, Add to Places…,
   Randomize Everything, Randomize Colors, Autopilot, Pause Animation, Autopilot Speed, Record Zoom…
 - **Edit:** Undo, Redo, Reset Colors to Defaults, Reset Everything to Defaults, Edit Palette…, Delete This Palette
-- **View:** Theme, Window Opacity, Julia Preview, Anti-Aliasing, Zoom Speed, Cards on Both Sides, Always on Top,
+- **View:** Theme, Window Opacity, Julia Preview, Anti-Aliasing, Zoom Speed, Zooming, Cards on Both Sides, Always on Top,
   Full Screen, Reset View Options
 - **Help:** Mouse and Keys, Project Website, Open App Data Folder, Report a Problem, About
 

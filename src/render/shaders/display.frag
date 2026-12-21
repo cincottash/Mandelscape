@@ -20,6 +20,19 @@ uniform float uOpacity;      // drawn over another picture: how much of it shows
 // as colorize.frag, which puts them into saved pictures.
 uniform float uVignette;
 uniform float uGrain;
+// The color adjustments are the screen's too: the window's pictures keep every anti-aliasing sample as a pixel, and
+// a saved picture adjusts the average of a pixel's samples, not each sample (the two differ along edges).
+uniform float uHue;          // radians
+uniform float uSat;
+uniform float uBright;
+uniform float uContrast;
+uniform float uGamma;
+// Over 1: the picture is drawn exactly uBox times smaller, pixel on pixel (a picture at rest, kept at its samples'
+// resolution): each screen pixel is the plain average of its uBox x uBox samples, as colorize.frag averages them.
+uniform int uBox;
+// A magnified picture sharpened: each pixel pushed away from the average of its four neighbors, and held within
+// their range so no halos appear. No detail is added; edges only read as crisper until the real picture arrives.
+uniform float uSharpen;      // 0 off; grows with the magnification
 
 float hash(vec2 p)
 {
@@ -51,7 +64,7 @@ vec3 catmullRom(vec2 ip)
     r += textureLod(uImage, vec2(t0.x, t3.y), 0.0).rgb * (w0.x * w3.y);
     r += textureLod(uImage, vec2(t12.x, t3.y), 0.0).rgb * (w12.x * w3.y);
     r += textureLod(uImage, vec2(t3.x, t3.y), 0.0).rgb * (w3.x * w3.y);
-    return clamp(r, 0.0, 1.0);
+    return max(r, vec3(0.0));   // (the pictures aren't cut off at white: the adjustments below come first)
 }
 
 void main()
@@ -68,7 +81,37 @@ void main()
         fragColor = vec4(uBackground, 1.0);
         return;
     }
-    vec3 col = uSharp != 0 ? catmullRom(ip) : texture(uImage, uv).rgb;
+    vec3 col;
+    if (uBox > 1) {
+        ivec2 first = ivec2(floor(ip / float(uBox))) * uBox;
+        ivec2 last = ivec2(uImageSize) - 1;
+        col = vec3(0.0);
+        for (int j = 0; j < uBox; ++j)
+            for (int i = 0; i < uBox; ++i) col += texelFetch(uImage, min(first + ivec2(i, j), last), 0).rgb;
+        col /= float(uBox * uBox);
+    } else {
+        col = uSharp != 0 ? catmullRom(ip) : texture(uImage, uv).rgb;
+        if (uSharp != 0 && uSharpen > 0.0) {
+            vec2 px1 = 1.0 / uImageSize;
+            vec3 a = textureLod(uImage, uv + vec2(px1.x, 0.0), 0.0).rgb, b = textureLod(uImage, uv - vec2(px1.x, 0.0), 0.0).rgb;
+            vec3 c = textureLod(uImage, uv + vec2(0.0, px1.y), 0.0).rgb, d = textureLod(uImage, uv - vec2(0.0, px1.y), 0.0).rgb;
+            vec3 lo = min(min(min(a, b), min(c, d)), col), hi = max(max(max(a, b), max(c, d)), col);
+            col = clamp(col + uSharpen * (col - 0.25 * (a + b + c + d)), lo, hi);
+        }
+    }
+    // Hue, saturation, contrast and brightness, gamma: colorize.frag's steps, in its order.
+    if (uHue != 0.0) {
+        const mat3 toYiq = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);
+        const mat3 toRgb = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);
+        vec3 yiq = toYiq * col;
+        float c = cos(uHue), s = sin(uHue);
+        yiq.yz = vec2(yiq.y * c - yiq.z * s, yiq.y * s + yiq.z * c);
+        col = toRgb * yiq;
+    }
+    float luma = dot(col, vec3(0.299, 0.587, 0.114));
+    col = mix(vec3(luma), col, uSat);
+    col = (col - 0.5) * uContrast + 0.5 + uBright;
+    col = pow(clamp(col, 0.0, 1.0), vec3(uGamma));
     if (uVignette > 0.0) {
         float aspect = uScreen.x / uScreen.y;
         vec2 c = px / uScreen - 0.5;

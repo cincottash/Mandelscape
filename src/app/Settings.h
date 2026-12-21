@@ -21,6 +21,9 @@ struct Settings {
     QStringList cardsLeft, cardsRight;   // with the cards on both sides
     QStringList cardsOneColumn;          // with every card on the left
     bool lockCards = false;              // View > Lock Cards: dragging a card does nothing
+    QStringList lockedCards;             // cards locked one by one (their padlock), by title in English capitals
+    int leftColumnWidth = 0;             // the card columns' dragged widths in pixels; 0: the usual width
+    int rightColumnWidth = 0;
     bool alwaysOnTop = false;
     int windowOpacity = 100;          // 30..100 %
     bool juliaPreview = false;        // the Julia set of the point under the pointer, in a corner
@@ -29,6 +32,11 @@ struct Settings {
 
     // Exploring
     int zoomSpeedPct = 100;           // 25..400: how far one wheel step zooms
+    // View > Zooming: what is kept and computed ahead so a zoom shows a finished picture at once.
+    // 0 classic (nothing), 1 the anti-aliasing samples kept, 2..4 that and pictures 1..3 levels ahead.
+    int zooming = 3;
+    bool zoomFade = true;             // new pictures fade in
+    bool zoomSharpen = true;          // a picture shown magnified is sharpened meanwhile
 
     // The last session, restored at start
     QJsonObject session;              // a location (view, formula, colors)
