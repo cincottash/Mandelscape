@@ -97,7 +97,8 @@ public:
     int keptPictures() const;
     int picturesComputed() const { return m_picturesComputed; }
     void setOutputSize(int w, int h);
-    void setSupersampling(int ss) { m_ss = std::clamp(ss, 1, 4); }
+    void setSupersampling(int ss);
+    int supersampling() const { return m_ss; }   // the one in use: see fitSamples()
     void setTime(double seconds) { m_time = seconds; }
     const core::View& view() const { return m_view; }
 
@@ -203,9 +204,15 @@ private:
     // and which stays underneath. The one that goes is kept with the others when it may be of use again.
     void makeRoomForPicture(const core::View* incoming = nullptr);
     double layerScore(const ColorTarget& t) const;   // how well it shows the screen's view: lower is better
-    // The samples are kept while a picture of them stays under about 260 MB of the graphics card's memory (24
-    // million samples: a 4K window at 2 x 2, or this one at 4 x 4, is past that and keeps plain pictures).
-    bool keepsSamples() const { return m_zoom.keepSamples && double(m_w) * m_h * m_ss * m_ss <= 24.0e6; }
+    // The samples are kept while they take no more than about 40 % of the graphics card's memory: 107 bytes each, in the
+    // two raw frames and the pictures kept. (24 million at least, the limit on a card of 6 GB or an unknown one; one of
+    // 16 GB has room for 4 x 4 on a whole 2560 x 1440 screen.) Past that the pictures are plain ones, and a zoom is
+    // soft until its next picture is there.
+    double sampleLimit() const { return std::max(24.0e6, double(m_gpu.memoryMB()) * 1048576.0 * 0.4 / 107.0); }
+    bool keepsSamples() const { return m_zoom.keepSamples && double(m_w) * m_h * m_ss * m_ss <= sampleLimit(); }
+    // 4 x 4 and 3 x 3 step down, to 2 x 2 at the least, while the window is too large to keep that many samples: a
+    // sharp zoom is worth more than the last bit of smoothness.
+    void fitSamples();
     Coloring coloring() const { return keepsSamples() ? Coloring::PlainSamples : Coloring::Plain; }
     ScreenLook lookFor(const ColorTarget& t) const;  // what the screen adds to this picture
     // A picture's pixel against a screen pixel at view v: 1 = the same size, 0.5 = two of its pixels per screen pixel.
@@ -274,6 +281,7 @@ private:
     core::View m_view;
     core::View m_shownView;
     int m_w = 800, m_h = 600, m_ss = 1;
+    int m_askedSs = 1;              // setSupersampling()'s
     double m_time = 0;
     bool m_useBla = true;
     bool m_boxing = true;

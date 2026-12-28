@@ -69,8 +69,9 @@ step through the views you visited.
 **Zooming stays sharp.** A picture of a view costs what it costs, so the app keeps what it has computed and
 computes more before it is asked:
 
-- The picture keeps every anti-aliasing sample (2 × 2: four per pixel). Zoomed in up to twice, it still shows a
-  computed sample for every screen pixel, with no new work.
+- The picture keeps every anti-aliasing sample (3 × 3: nine per pixel). Zoomed in up to three times, it still shows
+  a computed sample for every screen pixel, with no new work. A window too large for the graphics card's memory uses
+  2 × 2 instead.
 - While the picture rests, deeper pictures are computed around the pointer (each twice as deep as the one before)
   and wider ones for zooming out. Scrolling in there, or out, shows a finished picture at once.
 - The pictures left behind are kept, so the way back out is instant too.

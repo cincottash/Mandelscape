@@ -184,6 +184,7 @@ void RenderCore::setZoomOptions(const ZoomOptions& o)
     m_zoom = o;
     m_zoom.aheadLevels = std::clamp(o.aheadLevels, 0, 3);
     if (samples) m_colorsDirty = true;   // the picture is colored again, at the other resolution
+    fitSamples();
     if (!m_zoom.history && m_zoom.aheadLevels == 0 && !m_zoom.behind) forgetKept();
     if (m_activeAhead) m_passActive = m_activeAhead = false;
 }
@@ -260,7 +261,21 @@ void RenderCore::setOutputSize(int w, int h)
         m_w = w;
         m_h = h;
         m_dirty = true;
+        fitSamples();
     }
+}
+
+void RenderCore::setSupersampling(int ss)
+{
+    m_askedSs = std::clamp(ss, 1, 4);
+    fitSamples();
+}
+
+void RenderCore::fitSamples()
+{
+    m_ss = m_askedSs;
+    if (!m_zoom.keepSamples) return;
+    while (m_ss > 2 && !keepsSamples()) --m_ss;
 }
 
 core::FloatExp RenderCore::minimumScale() const
@@ -1004,8 +1019,13 @@ bool RenderCore::step(double budgetMs, bool moving)
         // finds its picture made.
         const bool idle = !moving && frontCurrent && frontDiv == 1 && front->ss >= m_ss && !m_jobRunning
                           && m_colors.cycleSpeed == 0.0 && !m_picture.fixed;
-        if (idle && aheadStep(budgetMs, timer)) more = true;
-        else if (m_activeAhead) m_passActive = m_activeAhead = false;
+        if (idle && aheadStep(budgetMs, timer)) {
+            more = true;
+        } else {
+            if (m_activeAhead) m_passActive = m_activeAhead = false;
+            // Everything is made: room for the next picture is reserved now, where the card has it to spare.
+            if (idle && m_zoom.aheadLevels > 0 && m_gpu.memoryMB() >= 6000 && m_picture.valid) m_gpu.keepSpare(m_picture.w, m_picture.h);
+        }
     }
     m_dirty = false;
     return more || m_passActive;
@@ -1145,11 +1165,12 @@ bool RenderCore::aheadStep(double budgetMs, const QElapsedTimer& timer)
 
 ColorTarget* RenderCore::slotForKept()
 {
-    // As many as fit about half a gigabyte of the graphics card's memory (a picture with its samples and its smaller
-    // copies takes 8 bytes a pixel and a third more), two at least.
+    // As many as fit an eighth of the graphics card's memory, or half a gigabyte (a picture with its samples and its
+    // smaller copies takes 8 bytes a pixel and a third more), two at least.
     const double side = keepsSamples() ? double(m_ss) : 1.0;
     const double bytes = double(m_w) * side * double(m_h) * side * 8.0 * 1.34;
-    const int usable = std::clamp(int(512.0e6 / std::max(bytes, 1.0)), 2, kKept);
+    const double room = std::max(512.0e6, double(m_gpu.memoryMB()) * 1048576.0 / 8.0);
+    const int usable = std::clamp(int(room / std::max(bytes, 1.0)), 2, kKept);
     for (int i = usable; i < kKept; ++i)
         if (m_kept[i].fbo) m_gpu.freeTarget(m_kept[i]);
     // An unused one, else the one used longest ago; never one that serves a view pictures are computed ahead for

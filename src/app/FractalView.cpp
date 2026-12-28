@@ -301,6 +301,13 @@ core::View FractalView::aimView() const
     return a;
 }
 
+bool FractalView::inMotion() const
+{
+    return m_dragging || m_rotating || (m_autopilot && !m_paused) || std::fabs(m_zoomPending) > 1e-4
+        || m_panPending != QPointF() || std::fabs(m_rotatePending) > 1e-5
+        || m_clock.nsecsElapsed() - m_lastChangeNs < 500'000'000;
+}
+
 void FractalView::paintGL()
 {
     const qint64 now = m_clock.nsecsElapsed();
