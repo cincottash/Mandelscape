@@ -984,15 +984,39 @@ void MainWindow::arrangeCards()
     m_rightCol->addStretch(1);
     for (const QString& name : m_cardOrder) m_cards[name].frame->setVisible(shown.value(name));
     m_rightScroll->setVisible(both);
-    // Every button and the cards' columns fit from here up (never wider than the screen).
-    int minW = both ? 1300 : 1000;
-    if (QScreen* sc = screen()) minW = std::min(minW, sc->availableGeometry().width());
-    setMinimumSize(minW, 640);
+    fitMinimumSize();
     updateStretch();
     if (m_bothSidesAct) {
         QSignalBlocker block(m_bothSidesAct);
         m_bothSidesAct->setChecked(both);
     }
+}
+
+void MainWindow::fitMinimumSize()
+{
+    // Every button and the cards' columns fit from here up (never wider than the screen).
+    int minW = m_s.cardsBothSides ? 1300 : 1000;
+    if (m_bottomBar) {
+        // The bar at its widest: recording live on autopilot, with the longest text of each button that changes.
+        // (Measured on the buttons themselves: a stand-in button's size hint came out narrower than theirs.)
+        auto more = [](QPushButton* b, const QStringList& texts) {
+            const QString now = b->text();
+            const int w = b->sizeHint().width();
+            int most = w;
+            for (const QString& t : texts) {
+                b->setText(t);
+                most = std::max(most, b->sizeHint().width());
+            }
+            b->setText(now);
+            return most - w;
+        };
+        int bar = more(m_recordBtn, {T("Record Zoom…"), T("■ Stop Recording")})
+            + more(m_autoBtn, {T("Autopilot ▶"), T("▶ Resume"), T("❚❚ Pause")});
+        if (m_stopBtn->isHidden()) bar += m_stopBtn->sizeHint().width() + std::max(0, static_cast<QHBoxLayout*>(m_bottomBar->layout())->spacing());
+        minW = std::max(minW, bar + m_bottomBar->sizeHint().width());
+    }
+    if (QScreen* sc = screen()) minW = std::min(minW, sc->availableGeometry().width());
+    setMinimumSize(minW, 640);
 }
 
 void MainWindow::cardsMoved()
@@ -1691,7 +1715,9 @@ void MainWindow::buildUi()
     bb->addWidget(m_stopBtn);
     bb->addWidget(m_autoBtn);
     outer->addWidget(bottom);
+    m_bottomBar = bottom;
     setCentralWidget(root);
+    fitMinimumSize();
 }
 
 void MainWindow::buildPlaces(QVBoxLayout* body)

@@ -222,7 +222,7 @@ void RenderCore::setFractal(const core::FractalParams& f)
         m_glitchRetries = 0;
         m_reuseFromRefId = m_nextRefId;   // the old pictures show another fractal (a Julia seed isn't in the pass)
         m_stale = true;
-        m_aheadIter = 0;
+        m_aheadLimits.clear();
     }
     if (formula || iters) {
         m_dirty = true;
@@ -299,12 +299,13 @@ int RenderCore::maxIterationsFor(const core::View& v) const
     int it = baseIterations(v);
     // What the last pictures needed, while the view stays about as deep (zooming far out forgets it).
     if (m_autoIter > 0 && v.scale.log2Abs() < m_autoIterScaleLog2 + 3.0) it = std::max(it, m_autoIter);
-    // What a picture computed ahead needed, for views about as deep as it and on it (the view arriving there uses
+    // What the pictures computed ahead needed, for views about as deep as one and on it (the view arriving there uses
     // the same limit; a view elsewhere at that depth has nothing to do with it).
-    if (m_aheadIter > 0 && std::fabs(v.scale.log2Abs() - m_aheadIterView.scale.log2Abs()) < 0.75) {
+    for (const AheadLimit& a : m_aheadLimits) {
+        if (std::fabs(v.scale.log2Abs() - a.view.scale.log2Abs()) >= 0.75) continue;
         double x = 0, y = 0;
-        middleIn(m_aheadIterView, v, &x, &y);
-        if (std::fabs(x) < double(std::max(1, m_w)) / double(std::max(1, m_h)) && std::fabs(y) < 1.0) it = std::max(it, m_aheadIter);
+        middleIn(a.view, v, &x, &y);
+        if (std::fabs(x) < double(std::max(1, m_w)) / double(std::max(1, m_h)) && std::fabs(y) < 1.0) it = std::max(it, a.iterations);
     }
     return std::clamp(it, core::FractalParams::kMinIterations, core::FractalParams::kMaxIterations);
 }
@@ -1151,8 +1152,10 @@ bool RenderCore::aheadStep(double budgetMs, const QElapsedTimer& timer)
     }
     if (m_fractal.autoIterations) {
         if (const int raised = raisedIterations(f.stats, maxIt, pixels, f.view)) {
-            m_aheadIter = raised;   // again, with the limit that view needs (the view arriving there uses it too)
-            m_aheadIterView = f.view;
+            // Again, with the limit that view needs (the view arriving there uses it too).
+            std::erase_if(m_aheadLimits, [&](const AheadLimit& a) { return nearlySame(a.view, f.view, m_h); });
+            if (m_aheadLimits.size() >= 8) m_aheadLimits.erase(m_aheadLimits.begin());
+            m_aheadLimits.push_back({raised, f.view});
             return true;
         }
     }
