@@ -13,7 +13,7 @@
 #include <QString>
 #include <QVector3D>
 
-#include <deque>
+#include <vector>
 
 namespace render {
 
@@ -142,7 +142,7 @@ public:
     void startShiftedPass(RawFrame& frame, const PassParams& p, const RawFrame& from, int dx, int dy);
     // Works until the budget is spent. True when the whole frame is done.
     bool continuePass(RawFrame& frame, double budgetMs);
-    bool passPending() const { return !m_tiles.empty() || m_groupActive; }
+    bool passPending() const { return !m_tiles.empty(); }
     double passProgress() const;
 
     // Buddhabrot: start counting afresh (evenly drawn points, the pilot's tally zeroed), count more random orbits for
@@ -202,7 +202,8 @@ private:
     unsigned compile(const QString& name, const QByteArray& source, unsigned type, QString* error);
     unsigned link(std::initializer_list<unsigned> shaders, QString* error);
     void ensureFrameTextures(RawFrame& f, int w, int h);
-    void dispatchTile(const QRect& r, int slot, int budget, bool resume, int pixelSet);
+    void ensurePassBuffers();                                // the lists and the boxing flags
+    static qint64 phasePixels(const QRect& tile, int phase); // how many of the tile's pixels the phase starts
     void beginFrame(RawFrame& frame, const PassParams& p);   // the frame's fields and textures, the stats zeroed
     void queueTiles(const QList<QRect>& areas);              // the pass's work: these raw areas, in tiles
     void bindPassUniforms();
@@ -242,36 +243,52 @@ private:
 
     // The pass in progress.
     PassParams m_pass;
-    std::deque<QRect> m_tiles;
-    long long m_totalPixels = 0, m_donePixels = 0;
-    double m_msPerPixel = -1;     // measured; -1 until known
-    int m_tileSize = 128;
+    std::vector<QRect> m_tiles;   // empty: no pass in progress
+    long long m_totalPixels = 0, m_startedPixels = 0;
     unsigned m_passProg = 0;
-    // Tiles run in groups, in rounds of dispatches that each do at most kWorkCap pixel-iterations at worst (each
-    // pixel saves its state between rounds), so no dispatch runs long enough for the graphics driver to reset.
-    unsigned m_state = 0, m_blocks = 0, m_progBoxes = 0;
-    QList<QRect> m_group;
-    long long m_groupPixels = 0;
-    bool m_groupActive = false;
-    int m_phase = 0;              // 0 every pixel, 1 block borders, 2 block insides (boxing)
-    bool m_resume = false;
+    // The work goes in rounds of dispatches that each do at most kWorkCap steps at worst (a step: one iteration of one
+    // pixel, or one skip ahead over many), so none runs long enough for the graphics driver to reset. A round either
+    // starts the pixels of some more tiles or goes on with the unfinished ones, which are kept in a list on the
+    // graphics card (two buffers: a round reads one and fills the other). New tiles are started as long as their
+    // pixels fit on the list; so the pixels that need many iterations gather there, and the last of them, from the
+    // whole picture, run together.
+    unsigned m_list[2] = {0, 0}, m_blocks = 0, m_progBoxes = 0;
+    int m_listAt = 0;             // the buffer that holds the list
+    quint32 m_listCount = 0;      // unfinished pixels on it
+    int m_listRounds = 0;         // rounds that went on with them since the last new tiles
+    qint64 m_blocksBytes = 0;
+    int m_phase = 0;              // 0 every pixel; boxing: 1 big blocks' borders, 2 small ones', 3 the rest, 4 (after 1) all the rest
+    size_t m_nextTile = 0;        // the phase's next tile to start (or to mark the blocks of)
+    bool m_littleInside = false;  // the last whole picture had next to no inside pixels: no boxing for the next one
+    bool m_marking = false;       // between boxing's phases: marking the blocks whose border is all inside
+    // The places of the shader's uniforms that change from one dispatch to the next.
+    struct { int origin = -1, tileSize = -1, budget = -1, list = -1, listCount = -1, pixelSet = -1, blockBase = -1; } m_loc;
 
 public:
-    // Most pixel-iterations one dispatch round may need at worst. Measured on the RTX 4080: 1e10 to 7e10
-    // iterations a second, so a round takes 0.1 to 0.4 s at worst, far under Windows' 2 s driver limit.
+    // Most steps one round may need at worst. Measured on the RTX 4080: 1e10 to 2e11 a second, so a round takes
+    // 0.02 to 0.4 s at worst, far under Windows' 2 s driver limit.
     static constexpr double kWorkCap = 4.0e9;
     static constexpr int kMaxTile = 128;
-    static constexpr int kGroupTiles = 8;             // about 131,000 pixels: enough to fill the graphics card
+    // How many tiles' pixels the list has room for (80 bytes each: two buffers of 42 MB), and how many one round
+    // starts at most.
+    static constexpr int kListTiles = 32;
+    int m_groupTiles = kListTiles;
+    void setGroupTilesForTests(int n) { m_groupTiles = std::clamp(n, 1, int(kListTiles)); }
     // Boxing flags per tile: 4 big blocks (64 pixels) and 64 small ones (16 pixels), as the shaders expect.
     static constexpr int kBlocksPerTile = 4 + 64;
     void setChunkForTests(int iterations) { m_chunkOverride = iterations; }   // 0 = normal
 
 private:
     int m_chunkOverride = 0;
-    int iterationsPerDispatch(long long groupPixels, double sliceMs) const;
-    // The slowest a pixel-iteration was seen to take lately (ms), fading: sizes each round of dispatches so it takes
+    int roundSteps(double pixels, double wanted, double sliceMs) const;
+    // Until this card's speed is known, a middling card's (m_roundShare corrects it).
+    double msPerStep() const { return m_msPerWork > 0 ? m_msPerWork : 1e-7; }
+    // The slowest a pixel's step was seen to take lately (ms), fading: sizes each round of dispatches so it takes
     // about the time the caller has, and the screen keeps its 60 pictures a second while a slow picture is computed.
     double m_msPerWork = -1;
+    // What a round takes beyond its work (ms): asking the card and waiting for the answer. A tenth of a millisecond on
+    // an idle card, several when another program uses it too. Then fewer, longer rounds.
+    double m_roundTripMs = 0.1;
     // How much of the estimated work a round gets (1 = all): cut when a round ran longer than the time it was given
     // (the estimate was too low for those pixels), raised again as rounds leave time over.
     double m_roundShare = 1.0;

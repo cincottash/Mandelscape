@@ -1,5 +1,8 @@
 #include "GifEncoder.h"
 
+#include <QThread>
+#include <QtConcurrent/QtConcurrentRun>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -312,6 +315,8 @@ bool GifEncoder::begin(QIODevice* out, int w, int h, int fps)
     m_seen = 0;
     m_frames = 0;
     m_palette.clear();
+    m_waiting.clear();
+    m_pool.setMaxThreadCount(std::clamp(QThread::idealThreadCount() - 1, 1, 8));
     QByteArray head("GIF89a");
     put16(head, w);
     put16(head, h);
@@ -330,36 +335,57 @@ bool GifEncoder::add(const QImage& frame)
     const QImage img = frame.convertToFormat(QImage::Format_RGB32);
     if (img.width() != m_w || img.height() != m_h) return false;
     m_palette = choosePalette(img, m_palette.empty() ? nullptr : &m_palette);
-    const std::vector<quint8> idx = mapPixels(img, m_palette);
     // Frame times in hundredths of a second, rounded so they add up exactly.
     const int t0 = int(std::lround(m_frames * 100.0 / m_fps)), t1 = int(std::lround((m_frames + 1) * 100.0 / m_fps));
+    ++m_frames;
+    while (int(m_waiting.size()) >= 2 * m_pool.maxThreadCount() || (!m_waiting.empty() && m_waiting.front().isFinished()))
+        if (!writeOne()) return false;
+    m_waiting.push_back(QtConcurrent::run(&m_pool, [img, pal = m_palette, delay = t1 - t0, w = m_w, h = m_h] {
+        return frameBytes(img, pal, delay, w, h);
+    }));
+    return true;
+}
+
+GifEncoder::~GifEncoder() { m_pool.waitForDone(); }
+
+bool GifEncoder::writeOne()
+{
+    const QByteArray b = m_waiting.front().result();
+    m_waiting.pop_front();
+    return m_out->write(b) == b.size();
+}
+
+QByteArray GifEncoder::frameBytes(const QImage& img, const std::vector<Rgb>& palette, int delay, int w, int h)
+{
+    const std::vector<quint8> idx = mapPixels(img, palette);
     QByteArray b;
     b.append("\x21\xF9\x04\x04", 4);   // graphic control: keep the frame (no transparency)
-    put16(b, std::max(2, t1 - t0));
+    put16(b, std::max(2, delay));
     b.append(char(0));
     b.append(char(0));
     b.append(char(0x2C));
     put16(b, 0);
     put16(b, 0);
-    put16(b, m_w);
-    put16(b, m_h);
+    put16(b, w);
+    put16(b, h);
     b.append(char(0x87));   // a local color table of 256 entries
     for (int i = 0; i < 256; ++i) {
-        const Rgb c = i < int(m_palette.size()) ? m_palette[size_t(i)] : Rgb{0, 0, 0};
+        const Rgb c = i < int(palette.size()) ? palette[size_t(i)] : Rgb{0, 0, 0};
         b.append(char(c[0]));
         b.append(char(c[1]));
         b.append(char(c[2]));
     }
     b.append(char(8));
     b.append(lzw(idx, 8));
-    ++m_frames;
-    return m_out->write(b) == b.size();
+    return b;
 }
 
 bool GifEncoder::finish()
 {
     if (!m_out) return false;
-    const bool ok = m_out->write("\x3B", 1) == 1;
+    bool ok = true;
+    while (!m_waiting.empty()) ok = writeOne() && ok;
+    ok = ok && m_out->write("\x3B", 1) == 1;
     m_out = nullptr;
     return ok;
 }

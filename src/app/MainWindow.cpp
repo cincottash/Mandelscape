@@ -36,6 +36,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
@@ -220,6 +221,7 @@ MainWindow::MainWindow(Settings& s, bool interactive, QWidget* parent)
 
 MainWindow::~MainWindow()
 {
+    waitForSavedMovie();
     for (auto it = m_effectsDefault.cbegin(); it != m_effectsDefault.cend(); ++it)
         QApplication::setEffectEnabled(Qt::UIEffect(it.key()), it.value());
 }
@@ -1967,6 +1969,8 @@ QString MainWindow::statusText() const { return m_status->text(); }
 
 void MainWindow::updateStatus()
 {
+    // A recording whose file can't be written on (a full disk) ends here, with the reason in the Activity log.
+    if (m_view->liveRecordingFailed()) stopLiveRecording();
     const bool busy = m_view->busy();
     if (!m_view->gpuTried()) {
         m_pill->setText(T("● Starting"));
@@ -1986,6 +1990,9 @@ void MainWindow::updateStatus()
             const int secs = int(m_view->liveRecordingSeconds());
             m_pill->setText(T("● Recording %1:%2").arg(secs / 60).arg(secs % 60, 2, 10, QLatin1Char('0')));
             setTone(m_pill, "err");
+        } else if (savingMovie()) {
+            m_pill->setText(T("● Saving the Movie"));
+            setTone(m_pill, "warn");
         } else if (s.waiting || (s.referenceBusy && s.referenceTarget > 20000)) {
             const int pct = s.referenceTarget > 0 ? int(100.0 * s.referenceProgress / s.referenceTarget) : 0;
             m_pill->setText(T("● Computing Reference %1 %").arg(std::clamp(pct, 0, 100)));
@@ -2055,6 +2062,7 @@ void MainWindow::saveSettingsNow()
 void MainWindow::closeEvent(QCloseEvent* e)
 {
     if (liveRecording()) stopLiveRecording();   // a recording in progress keeps what it has
+    waitForSavedMovie();
     saveSettingsNow();
     if (m_interactive) savePlaces();
     if (m_interactive) saveGallery();
@@ -2379,7 +2387,7 @@ bool MainWindow::savePictureTo(const QString& f, int w, int h, int ss, QString* 
         if (error) *error = err;
         return false;
     }
-    if (!img.save(f)) {
+    if (!MovieWriter::savePicture(img, f)) {
         err = T("Couldn't write %1.").arg(QDir::toNativeSeparators(f));
         log(err);
         if (error) *error = err;
@@ -2416,10 +2424,12 @@ void MainWindow::setAutopilot(bool on)
 void MainWindow::recordZoom()
 {
     if (liveRecording()) {   // the same button and shortcut stop a live recording
-        QString err;
-        if (!stopLiveRecording(&err) && !err.isEmpty()) QMessageBox::warning(this, T("Couldn't Record the Zoom"), err);
+        stopLiveRecordingInBackground([this](const QString& why) {
+            QMessageBox::warning(this, T("Couldn't Record the Zoom"), why);
+        });
         return;
     }
+    if (savingMovie()) return;   // (the button and the menu entry are off meanwhile)
     const bool canLoop = !m_fractal.julia() && m_fractal.deepCapable();
     const QString why = m_fractal.julia()
         ? T("Loops need the Mandelbrot set: Julia sets have no mini copies of themselves.")
@@ -2509,13 +2519,13 @@ bool MainWindow::liveRecording() const { return m_view && m_view->liveRecording(
 
 bool MainWindow::startLiveRecording(const RecordSettings& s, const QString& path, QString* error)
 {
-    if (liveRecording()) return false;
+    if (liveRecording() || savingMovie()) return false;
     if (!m_view->gpuReady()) {
         if (error) *error = T("Recording needs the graphics card renderer.");
         return false;
     }
     QString err;
-    std::unique_ptr<MovieSink> sink = MovieSink::create(s.format, path, s.size.width() & ~1, s.size.height() & ~1, s.fps, &err);
+    std::unique_ptr<MovieSink> sink = MovieSink::create(s.format, path, s.size.width() & ~1, s.size.height() & ~1, s.fps, &err, true);
     if (!sink) {
         log(T("The recording couldn't start: %1").arg(err));
         if (error) *error = err;
@@ -2539,21 +2549,76 @@ bool MainWindow::stopLiveRecording(QString* error)
 {
     if (!liveRecording()) return false;
     const double seconds = m_view->liveRecordingSeconds();
-    QString err;
-    const bool ok = m_view->stopLiveRecording(&err);
+    SavedMovie r;
+    int skipped = 0;
+    r.ok = m_view->stopLiveRecording(&r.error, &skipped);
+    recordingEnded();
+    reportRecording(r, seconds, skipped);
+    if (error && !r.ok) *error = r.error;
+    return r.ok;
+}
+
+void MainWindow::stopLiveRecordingInBackground(const std::function<void(const QString&)>& failed)
+{
+    if (!liveRecording() || m_saving) return;
+    const double seconds = m_view->liveRecordingSeconds();
+    int skipped = 0;
+    std::shared_ptr<MovieSink> sink = m_view->endLiveRecording(&skipped);
+    if (!sink) return;
+    m_saving = new QFutureWatcher<SavedMovie>(this);
+    m_movieSaved = [this, seconds, skipped, failed] {
+        const SavedMovie r = m_saving->result();
+        m_saving->deleteLater();
+        m_saving = nullptr;
+        recordingEnded();
+        reportRecording(r, seconds, skipped);
+        if (!r.ok && failed) failed(r.error);
+    };
+    connect(m_saving, &QFutureWatcher<SavedMovie>::finished, this, [this] {
+        const auto then = std::exchange(m_movieSaved, {});
+        if (then) then();
+    });
+    m_saving->setFuture(QtConcurrent::run([sink] {
+        SavedMovie r;
+        r.ok = sink->finish(&r.error);
+        return r;
+    }));
+    recordingEnded();
+}
+
+void MainWindow::waitForSavedMovie()
+{
+    if (!m_saving) return;
+    m_saving->waitForFinished();
+    const auto then = std::exchange(m_movieSaved, {});   // (the finished signal comes later, and finds nothing to do)
+    if (then) then();
+}
+
+void MainWindow::recordingEnded()
+{
+    const bool saving = m_saving != nullptr;
+    m_recordBtn->setEnabled(!saving);
+    m_recordAct->setEnabled(!saving);
+    if (saving) m_statusTimer.start();
     m_recordBtn->setText(T("Record Zoom…"));
     m_recordAct->setText(T("Record Zoom…"));
     m_recordBtn->setToolTip(T("Makes a movie of a zoom into this view or a seamless loop, or records the window "
                               "live, the autopilot's flight included (Ctrl+M)."));
-    if (ok) {
-        log(T("Saved a %1-second recording to %2.").arg(QLocale().toString(seconds, 'f', 1), QDir::toNativeSeparators(m_livePath)));
-    } else {
-        log(T("The recording failed: %1").arg(err));
-        if (m_liveFormat != MovieWriter::Format::PngFrames) QFile::remove(m_livePath);
-        if (error) *error = err;
-    }
     updateStatus();
-    return ok;
+}
+
+void MainWindow::reportRecording(const SavedMovie& result, double seconds, int skipped)
+{
+    if (result.ok) {
+        log(T("Saved a %1-second recording to %2.").arg(QLocale().toString(seconds, 'f', 1), QDir::toNativeSeparators(m_livePath)));
+        if (skipped > 0)
+            log(T("Writing the movie couldn't keep up, so %1 pictures were left out (the one before each stayed on "
+                  "longer; the movie has its full length). A smaller size, fewer frames a second or MP4 is quicker.")
+                    .arg(QLocale().toString(skipped)));
+    } else {
+        log(T("The recording failed: %1").arg(result.error));
+        if (m_liveFormat != MovieWriter::Format::PngFrames) QFile::remove(m_livePath);
+    }
 }
 
 bool MainWindow::recordZoomTo(const RecordSettings& s, const QString& path, QString* error,

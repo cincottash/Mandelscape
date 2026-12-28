@@ -1,5 +1,9 @@
-// Iterates every pixel of one tile as an offset from the reference orbit (perturbation), skipping ahead with the
-// bilinear approximation table where it is valid, and writes the raw results the coloring pass reads.
+// Iterates pixels as offsets from the reference orbit (perturbation), skipping ahead with the bilinear approximation
+// table where it is valid, and writes the raw results the coloring pass reads.
+// A dispatch works on either a tile's pixels or the pixels of a list. A pixel that isn't done within the dispatch's
+// steps goes on a list with everything it needs to go on, and the next dispatch takes that list: no dispatch
+// runs long enough for the graphics driver to reset (Windows allows about 2 s), and the pixels that need the most
+// iterations are run side by side, wherever in the picture they are, instead of a few in each tile.
 // "#version 430 core" and the tier define (TIER_X for zooms past single precision) are prepended by the program.
 
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -17,10 +21,11 @@ layout(std430, binding = 3) readonly buffer BlaX { BlaXEntry blaX[]; };
 layout(std430, binding = 4) buffer Stats {
     uint maxN; uint maxIdx; uint glitches; uint nearMax; uint escaped; uint maxEscN; uint inside; uint unfinished;
 } stats;
-// A pixel that needs more iterations than one dispatch may run saves where it is here and goes on in the next
-// dispatch, so no single dispatch runs long enough for the graphics driver to reset (Windows allows about 2 s).
-// Five vec4 per pixel, in the tile's own slot (several tiles run together).
-layout(std430, binding = 5) buffer State { vec4 st[]; };
+// The unfinished pixels: the list this dispatch adds to (stats.unfinished counts them) and the one it takes from.
+// Five uvec4 per pixel; the last word of the fourth holds the pixel's place (x in 15 bits, y in 15) and, at the
+// top, whether it ran past the end of the reference orbit.
+layout(std430, binding = 5) writeonly buffer ListOut { uvec4 listOut[]; };
+layout(std430, binding = 7) readonly buffer ListIn { uvec4 listIn[]; };
 // Inside-the-set boxing: 1 for each block whose whole border is inside the set. The set of points that haven't
 // escaped after N iterations has no holes (an escape lemniscate), so everything the border encloses is inside too.
 layout(std430, binding = 6) readonly buffer Blocks { uint blockInside[]; };
@@ -62,10 +67,10 @@ float trapDist(vec2 z)
     if (uTrap == 1) return min(abs(d.x), abs(d.y));
     return abs(length(d) - uTrapR);
 }
-uniform int uIterBudget;      // iterations a pixel may run in this dispatch
-uniform bool uResume;         // go on from the saved state (a later dispatch of the same tile)
-uniform int uStateBase;       // the tile's first pixel slot in the state buffer
-uniform int uPixelSet;        // 0 every pixel; boxing: 1, 2, 3 (see main)
+uniform int uStepBudget;      // steps a pixel may run in this dispatch (one iteration, or one skip over many)
+uniform bool uList;           // go on with the pixels of the list instead of starting a tile's
+uniform uint uListCount;      // how many it holds
+uniform int uPixelSet;       // 0 every pixel; boxing: 1 to 4 (see main)
 uniform int uBlockBase;       // the tile's first entry in blockInside (4 big blocks, then 64 small ones)
 uniform bool uShallowCheck;   // shallow Mandelbrot views: the main cardioid and the period-2 disk are inside outright
 uniform vec2 uRefC;           // the reference point, for that check
@@ -178,7 +183,7 @@ vec2 rebaseXF(int i, vec2 dz)
     return z;
 }
 
-shared uint sMaxN, sMaxIdx, sGlitch, sNear, sEsc, sMaxEsc, sInside;
+shared uint sMaxN, sMaxIdx, sGlitch, sNear, sEsc, sMaxEsc, sInside, sUnfinished, sListBase;
 
 // |c + d| - |c|, by cases, exact when d is tiny next to c.
 float diffabs(float c, float d)
@@ -199,20 +204,33 @@ void main()
 {
     if (gl_LocalInvocationIndex == 0u) {
         sMaxN = 0u; sMaxIdx = 0u; sGlitch = 0u; sNear = 0u; sEsc = 0u; sMaxEsc = 0u; sInside = 0u;
+        sUnfinished = 0u;
     }
     barrier();
 
     ivec2 local = ivec2(gl_GlobalInvocationID.xy);
     ivec2 p = uOrigin + local;
     bool inTile = local.x < uTileSize.x && local.y < uTileSize.y && p.x < uSize.x && p.y < uSize.y;
+    uint at = 0u;           // its first word on the list
+    uint place = 0u;
+    if (uList) {
+        const uint i = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+        inTile = i < uListCount;
+        at = i * 5u;
+        if (inTile) {
+            place = listIn[at + 3u].w;
+            p = ivec2(int(place & 0x7FFFu), int((place >> 15) & 0x7FFFu));
+        }
+    }
 
     // Boxing in two sizes: 1) the borders of 64-pixel blocks; 2) the borders of 16-pixel blocks inside the big blocks
     // that weren't all inside; 3) the rest, filled where an enclosing block's border was all inside.
     bool boxedInside = false;
-    if (inTile && uPixelSet != 0) {
+    if (inTile && !uList && uPixelSet != 0) {
         const bool on1 = onBlockBorder(local, BLOCK1), on2 = onBlockBorder(local, BLOCK2);
-        const bool in1 = !on1 && uPixelSet >= 2 && blockFlag(local, BLOCK1, 0);
+        const bool in1 = !on1 && (uPixelSet == 2 || uPixelSet == 3) && blockFlag(local, BLOCK1, 0);
         if (uPixelSet == 1) inTile = on1;
+        else if (uPixelSet == 4) inTile = !on1;   // no block to fill: everything the first round left
         else if (uPixelSet == 2) inTile = !on1 && on2 && !in1;
         else {
             inTile = !on1 && (!on2 || in1);
@@ -232,9 +250,11 @@ void main()
     float minR2 = BIG;
     float stripe = uTrap >= 0 ? BIG : 0.0, stripePrev = 0.0;
     int stripeCount = 0;
-    bool finished = true;   // false: the budget ran out first; the state is saved for the next dispatch
-    bool skip = false;      // finished in an earlier dispatch of this tile: nothing to do
-    const int si = (uStateBase + local.y * uTileSize.x + local.x) * 5;
+    bool finished = true;   // false: the iterations ran out first; the pixel goes on the list
+    uint slot = 0u;
+    vec4 s0 = vec4(0.0);    // what the list keeps beside the variables above
+    uvec4 l4out = uvec4(0u);
+    int m = 0;
 
     if (inTile) {
         vec2 q =(vec2(p) + 0.5 + uJitter - 0.5 * vec2(uSize)) * uInvHalfH;
@@ -249,7 +269,6 @@ void main()
             Dm = Dadd;
             if (uFormula != 0) Dm2 = Dadd2;
         }
-        int m = 0;
         int p1 = uPower - 1;
 
 #ifdef TIER_X
@@ -266,7 +285,7 @@ void main()
         vec2 dz = uJulia ? dc : vec2(0.0);
         vec2 c = uJulia ? vec2(0.0) : dc;
         z = refF[0].xy + dz;
-        if (uShallowCheck) {
+        if (uShallowCheck && !uList) {
             // Inside the main cardioid or the period-2 disk: inside for sure, no iterations needed.
             vec2 cc = uRefC + dc;
             float x = cc.x - 0.25, q = x * x + cc.y * cc.y;
@@ -275,36 +294,40 @@ void main()
 #endif
         r2 = dot(z, z);
 
-        if (uResume) {
-            const int flags = floatBitsToInt(st[si + 3].w);
-            if ((flags & 2) != 0) skip = true;
-            vec4 s0 = st[si], s1 = st[si + 1], s2 = st[si + 2], s3 = st[si + 3];
-            Dm = s0.zw;
-            z = s1.xy;
-            firstR = s1.z;
-            minR2 = s1.w;
-            stripe = s2.x;
-            stripePrev = s2.y;
-            stripeCount = floatBitsToInt(s2.z);
-            r2 = s2.w;
-            m = floatBitsToInt(s3.x);
-            n = floatBitsToInt(s3.y);
-            De = floatBitsToInt(s3.z);
-            glitch = (flags & 1) != 0;
+        if (uList) {
+            const vec4 l0 = uintBitsToFloat(listIn[at]), l1 = uintBitsToFloat(listIn[at + 1u]);
+            const uvec4 l2 = listIn[at + 2u], l3 = listIn[at + 3u], l4 = listIn[at + 4u];
+            Dm = l0.zw;
+            z = l1.xy;
+            firstR = l1.z;
+            minR2 = l1.w;
+            stripe = uintBitsToFloat(l2.x);
+            stripePrev = uintBitsToFloat(l2.y);
+            stripeCount = int(l2.z);
+            r2 = uintBitsToFloat(l2.w);
+            m = int(l3.x);
+            n = int(l3.y);
+            De = int(l3.z);
+            glitch = (place >> 31) != 0u;
 #ifdef TIER_X
-            dzF = s0.xy;
-            vec4 s4 = st[si + 4];
-            dzX = FC(s4.xy, floatBitsToInt(s4.z));
-            wide = floatBitsToInt(s4.w) != 0;
+            dzF = l0.xy;
+            dzX = FC(uintBitsToFloat(l4.xy), int(l4.z));
+            wide = l4.w != 0u;
 #else
-            dz = s0.xy;
-            Dm2 = st[si + 4].xy;
+            dz = l0.xy;
+            Dm2 = uintBitsToFloat(l4.xy);
 #endif
         }
-        if (boxedInside && !skip) n = uMaxIter;   // enclosed by inside pixels: inside, without iterating
-        const int nStop = skip ? n : min(uMaxIter, n + uIterBudget);
+        if (boxedInside) n = uMaxIter;   // enclosed by inside pixels: inside, without iterating
+        // The reference orbit's value at m, kept from one step to the next (reading it is much of a step's time).
+#ifdef TIER_X
+        FC ZX = refXv(m);
+        vec2 ZF = refXf(m);
+#else
+        vec2 Zm = refF[m].xy;
+#endif
 
-        while (n < nStop) {
+        for (int steps = 0; n < uMaxIter && steps < uStepBudget; ++steps) {
             // 1. Skip ahead with the table while the offset is small enough.
             if (uBlaLevels > 0 && m > 0 && ((m - 1) & 1) == 0) {
                 int base = m - 1;
@@ -338,7 +361,8 @@ void main()
                     int len = 1 << found;
                     m += len;
                     n += len;
-                    zX = fcAdd(refXv(m), dzX);
+                    ZX = refXv(m);
+                    zX = fcAdd(ZX, dzX);
                     z = fcToVec(zX);
                     r2 = dot(z, z);
                     if (r2 > uBailout2) { inside = false; break; }
@@ -348,8 +372,9 @@ void main()
                         if (m >= uRefLen && uRefEscaped) glitch = true;
                         dzX = rebaseX(m, dzX);
                         m = 0;
+                        ZX = refXv(0);
                     }
-                    if (dzX.e > -50) { dzF = fcToVec(dzX); wide = false; }
+                    if (dzX.e > -50) { dzF = fcToVec(dzX); wide = false; ZF = fcToVec(ZX); }
                     continue;
                 }
 #else
@@ -367,7 +392,8 @@ void main()
                     int len = 1 << found;
                     m += len;
                     n += len;
-                    z = refF[m].xy + dz;
+                    Zm = refF[m].xy;
+                    z = Zm + dz;
                     r2 = dot(z, z);
                     if (r2 > uBailout2) { inside = false; break; }
                     minR2 = min(minR2, r2);
@@ -376,6 +402,7 @@ void main()
                         if (m >= uRefLen && uRefEscaped) glitch = true;
                         dz = rebaseF(m, dz);
                         m = 0;
+                        Zm = refF[0].xy;
                     }
                     float dmx = infNorm(Dm);
                     if (dmx > 1.0e12) { Dm = ldx(Dm, -40); De += 40; }
@@ -415,11 +442,11 @@ void main()
 
 #ifdef TIER_X
             if (wide) {
-                FC Z = refXv(m);
-                FC twoZ = fcIsZero(Z) ? Z : FC(Z.m, Z.e + 1);
+                FC twoZ = fcIsZero(ZX) ? ZX : FC(ZX.m, ZX.e + 1);
                 dzX = fcAdd(fcMul(fcAdd(twoZ, dzX), dzX), cX);
                 ++m; ++n;
-                zX = fcAdd(refXv(m), dzX);
+                ZX = refXv(m);
+                zX = fcAdd(ZX, dzX);
                 z = fcToVec(zX);
                 r2 = dot(z, z);
                 if (r2 > uBailout2) { inside = false; break; }
@@ -427,24 +454,26 @@ void main()
                     if (m >= uRefLen && uRefEscaped) glitch = true;
                     dzX = rebaseX(m, dzX);
                     m = 0;
+                    ZX = refXv(0);
                 }
-                if (dzX.e > -50) { dzF = fcToVec(dzX); wide = false; }
+                if (dzX.e > -50) { dzF = fcToVec(dzX); wide = false; ZF = fcToVec(ZX); }
             } else {
-                vec2 Z = refXf(m);
-                dzF = cmul(2.0 * Z + dzF, dzF) + cF;
+                dzF = cmul(2.0 * ZF + dzF, dzF) + cF;
                 ++m; ++n;
-                z = refXf(m) + dzF;
+                ZF = refXf(m);
+                z = ZF + dzF;
                 r2 = dot(z, z);
                 if (r2 > uBailout2) { inside = false; break; }
                 if (infNorm(z) < infNorm(dzF) || m >= uRefLen) {
                     if (m >= uRefLen && uRefEscaped) glitch = true;
                     dzF = rebaseXF(m, dzF);
                     m = 0;
+                    ZF = refXf(0);
                 }
-                if (infNorm(dzF) < 8.7e-19) { dzX = fcNorm(dzF, 0); wide = true; }   // below 2^-60
+                if (infNorm(dzF) < 8.7e-19) { dzX = fcNorm(dzF, 0); wide = true; ZX = refXv(m); }   // below 2^-60
             }
 #else
-            vec2 Z = refF[m].xy;
+            const vec2 Z = Zm;
             if (uFormula == 1) {
                 // Burning Ship: x' = 2Xx + x^2 - 2Yy - y^2 + cx; y' = 2 (|XY + d| - |XY|) - cy with d = Xy + xY + xy,
                 // the difference of absolute values worked out by cases so no digits cancel.
@@ -467,13 +496,15 @@ void main()
                 dz = d + c;
             }
             ++m; ++n;
-            z = refF[m].xy + dz;
+            Zm = refF[m].xy;
+            z = Zm + dz;
             r2 = dot(z, z);
             if (r2 > uBailout2) { inside = false; break; }
             if (infNorm(z) < infNorm(dz) || m >= uRefLen) {
                 if (m >= uRefLen && uRefEscaped) glitch = true;
                 dz = rebaseF(m, dz);
                 m = 0;
+                Zm = refF[0].xy;
             }
 #endif
             if (firstR == 0.0 && r2 > 4.0) firstR = sqrt(r2);
@@ -487,27 +518,34 @@ void main()
             }
         }
         if (firstR == 0.0 && r2 > 4.0) firstR = sqrt(r2);
-        if (!skip && inside && n < uMaxIter) {
-            // Out of budget: save where this pixel is, for the next dispatch.
+        if (inside && n < uMaxIter) {
             finished = false;
-            int flags = glitch ? 1 : 0;
+            slot = atomicAdd(sUnfinished, 1u);
 #ifdef TIER_X
-            st[si] = vec4(dzF, Dm);
-            st[si + 4] = vec4(dzX.m, intBitsToFloat(dzX.e), intBitsToFloat(wide ? 1 : 0));
+            s0 = vec4(dzF, Dm);
+            l4out = uvec4(floatBitsToUint(dzX.m), uint(dzX.e), wide ? 1u : 0u);
 #else
-            st[si] = vec4(dz, Dm);
-            st[si + 4] = vec4(Dm2, 0.0, 0.0);
+            s0 = vec4(dz, Dm);
+            l4out = uvec4(floatBitsToUint(Dm2), 0u, 0u);
 #endif
-            st[si + 1] = vec4(z, firstR, minR2);
-            st[si + 2] = vec4(stripe, stripePrev, intBitsToFloat(stripeCount), r2);
-            st[si + 3] = vec4(intBitsToFloat(m), intBitsToFloat(n), intBitsToFloat(De), intBitsToFloat(flags));
-            atomicAdd(stats.unfinished, 1u);
-        } else if (!skip) {
-            st[si + 3].w = intBitsToFloat(2);   // done: later dispatches of this tile leave it alone
         }
     }
 
-    const bool report = inTile && !skip && finished;
+    // The unfinished pixels of these 64 go on the list side by side: neighbors need about as many iterations, and
+    // the card runs 32 or 64 pixels together.
+    barrier();
+    if (gl_LocalInvocationIndex == 0u && sUnfinished > 0u) sListBase = atomicAdd(stats.unfinished, sUnfinished);
+    barrier();
+    if (!finished) {
+        const uint to = (sListBase + slot) * 5u;
+        listOut[to] = floatBitsToUint(s0);
+        listOut[to + 1u] = floatBitsToUint(vec4(z, firstR, minR2));
+        listOut[to + 2u] = uvec4(floatBitsToUint(stripe), floatBitsToUint(stripePrev), uint(stripeCount), floatBitsToUint(r2));
+        listOut[to + 3u] = uvec4(uint(m), uint(n), uint(De), uint(p.x) | (uint(p.y) << 15) | (glitch ? 0x80000000u : 0u));
+        listOut[to + 4u] = l4out;
+    }
+
+    const bool report = inTile && finished;
     if (report) {
         vec4 o0, o1;
         if (inside) {

@@ -402,8 +402,11 @@ void FractalView::captureForRecording(int W, int H)
     f->glPixelStorei(GL_PACK_ALIGNMENT, 4);
     f->glReadPixels(0, 0, W, H, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);   // into the buffer: returns at once
     f->glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    // The first picture stands for the time before it too (starting the encoder and the autopilot takes a moment):
+    // the movie is as long as the recording ran.
+    m_rec->pendingFrame = m_rec->started ? frameNow : 0;
+    m_rec->started = true;
     m_rec->pending = true;
-    m_rec->pendingFrame = frameNow;
     m_rec->next = 1 - i;
 }
 
@@ -431,9 +434,15 @@ void FractalView::handOverCapture(int repeat)
     m_rec->pending = false;
 }
 
-bool FractalView::stopLiveRecording(QString* error)
+bool FractalView::stopLiveRecording(QString* error, int* skipped)
 {
-    if (!m_rec) return false;
+    const std::unique_ptr<MovieSink> sink = endLiveRecording(skipped);
+    return sink && sink->finish(error);
+}
+
+std::unique_ptr<MovieSink> FractalView::endLiveRecording(int* skipped)
+{
+    if (!m_rec) return nullptr;
     makeCurrent();
     const qint64 frameNow = qint64(double(m_rec->clock.nsecsElapsed()) / 1e9 * m_rec->fps);
     if (m_rec->pending) handOverCapture(int(frameNow - m_rec->pendingFrame));
@@ -448,7 +457,8 @@ bool FractalView::stopLiveRecording(QString* error)
         // Nothing was drawn meanwhile (the window was hidden): the picture as it is, for the time recorded.
         rec->sink->add(grabFramebuffer(), int(std::max<qint64>(1, frameNow)));
     }
-    return rec->sink->finish(error);
+    if (skipped) *skipped = rec->sink->picturesSkipped();
+    return std::move(rec->sink);
 }
 
 bool FractalView::renderUntilIdle(int timeoutMs)
