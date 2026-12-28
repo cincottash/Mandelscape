@@ -129,6 +129,9 @@ public:
     bool ready() const { return m_ready; }
     void release();
     QString rendererName() const { return m_renderer; }
+    // The graphics card's memory, 0 where the driver doesn't say.
+    int memoryMB() const { return m_memoryMB; }
+    void setMemoryMBForTests(int mb) { m_memoryMB = mb; }
 
     void uploadReference(const core::RefOrbit& orbit, const core::BlaTable& bla);
     bool hasReference() const { return m_refLen > 0; }
@@ -171,6 +174,10 @@ public:
     void setPaletteFilter(bool on) { m_paletteFilter = on; }
     void ensureTarget(ColorTarget& t, int w, int h);
     void freeTarget(ColorTarget& t);
+    // Keeps one unused target of this size in reserve (0 x 0: none). Reserving the memory of a large picture can take
+    // a tenth of a second: made while the view rests, and swapped when a target changes between this size and a small
+    // one, instead of freeing and reserving it in the middle of a zoom.
+    void keepSpare(int w, int h);
     void freeFrame(RawFrame& f);
     // Colors the raw frame into the target (sized to the frame's out size). `whole` and `origin` place it in a
     // larger picture drawn in pieces (an export), so patterns tied to pixel positions line up; empty = the frame.
@@ -230,6 +237,9 @@ private:
     bool m_ready = false;
     bool m_paletteFilter = true;
     QString m_renderer;
+    int m_memoryMB = 0;
+    ColorTarget m_spare;          // keepSpare()'s, of the size below; without an fbo while a picture uses it
+    int m_spareW = 0, m_spareH = 0;
     unsigned m_progF = 0, m_progX = 0, m_progColor = 0, m_progDisplay = 0;
     unsigned m_vao = 0;
     unsigned m_mipSampler = 0;    // trilinear, for a picture drawn smaller than it is

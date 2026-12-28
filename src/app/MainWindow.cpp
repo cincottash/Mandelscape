@@ -448,9 +448,16 @@ void MainWindow::buildMenus()
     });
     QMenu* aa = m_viewMenu->addMenu(T("Anti-Aliasing"));
     m_aaGroup = new QActionGroup(this);
+    aa->setToolTipsVisible(true);
     const QStringList aaNames = {T("Off"),QStringLiteral("2 × 2"), QStringLiteral("3 × 3"), QStringLiteral("4 × 4")};
     for (int i = 1; i <= 4; ++i) {
         QAction* a = aa->addAction(aaNames[i - 1]);
+        a->setToolTip(i == 1 ? T("One sample per pixel: the fastest, with grainy fine detail.")
+                      : i == 2 ? T("4 samples per pixel, averaged: the least work for a smooth picture.")
+                      : i == 3 ? T("9 samples per pixel, averaged: calmer fine detail. A window too large for the "
+                                   "graphics card's memory uses 2 × 2, so zooming stays sharp.")
+                               : T("16 samples per pixel, averaged: the calmest fine detail, the most work. A window too "
+                                   "large for the graphics card's memory uses 3 × 3 or 2 × 2, so zooming stays sharp."));
         a->setCheckable(true);
         a->setChecked(m_s.antiAliasing == i);
         a->setData(i);
@@ -3263,7 +3270,15 @@ MainWindow::Restart& MainWindow::restartAfterQuit()
 void MainWindow::renderBuiltInThumbnails()
 {
     // One thumbnail per idle moment, so the window never waits for them. The Gallery's first, in their own colors.
-    if (!m_view->gpuReady()) return;
+    if (!m_view->gpuReady() || m_thumbsWait) return;
+    if (m_view->inMotion()) {   // one can take 0.2 s beside the picture's own work: a zoom would stop for it
+        m_thumbsWait = true;
+        QTimer::singleShot(250, this, [this] {
+            m_thumbsWait = false;
+            renderBuiltInThumbnails();
+        });
+        return;
+    }
     for (int i = 0; i < m_gallery.size(); ++i) {
         core::Location& l = m_gallery[i];
         if (!l.thumbnail.isNull()) continue;

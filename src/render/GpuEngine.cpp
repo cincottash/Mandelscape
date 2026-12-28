@@ -93,6 +93,11 @@ bool GpuEngine::init(QString* error)
         return false;
     }
     m_renderer = QString::fromLatin1(reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
+    GLint kb[4] = {0, 0, 0, 0};
+    if (ctx->hasExtension("GL_NVX_gpu_memory_info")) glGetIntegerv(0x9047, kb);   // the card's own memory
+    else if (ctx->hasExtension("GL_ATI_meminfo")) glGetIntegerv(0x87FC, kb);      // what is free for textures now
+    glGetError();
+    m_memoryMB = std::max(0, kb[0] / 1024);
     const QByteArray head = "#version 430 core\n";
     const QByteArray iter = loadShader(QStringLiteral("iterate.comp"));
     const QByteArray vert = loadShader(QStringLiteral("fullscreen.vert"));
@@ -209,6 +214,7 @@ void GpuEngine::release()
     if (m_mipSampler) { glDeleteSamplers(1, &m_mipSampler); m_mipSampler = 0; }
     freeTarget(m_scratch);
     freeTarget(m_screen);
+    keepSpare(0, 0);
     for (int i = 0; i < 2; ++i) {
         if (m_bloomFbo[i]) { glDeleteFramebuffers(1, &m_bloomFbo[i]); m_bloomFbo[i] = 0; }
         if (m_bloomTex[i]) { glDeleteTextures(1, &m_bloomTex[i]); m_bloomTex[i] = 0; }
@@ -956,7 +962,19 @@ void GpuEngine::ensureTarget(ColorTarget& t, int w, int h)
     w = std::max(w, 1);
     h = std::max(h, 1);
     if (t.fbo && t.w == w && t.h == h) return;
-    freeTarget(t);
+    if (t.fbo && !m_spare.fbo && t.w == m_spareW && t.h == m_spareH) std::swap(m_spare, t);
+    else freeTarget(t);
+    if (m_spare.fbo && w == m_spareW && h == m_spareH) {
+        const ColorTarget old = t;
+        t = ColorTarget();
+        t.fbo = m_spare.fbo;
+        t.tex = m_spare.tex;
+        t.w = w;
+        t.h = h;
+        t.usedAt = old.usedAt;
+        m_spare = ColorTarget();
+        return;
+    }
     glGenTextures(1, &t.tex);
     glBindTexture(GL_TEXTURE_2D, t.tex);
     int levels = 1;   // the smaller copies, for a picture drawn shrunk (display() fills and uses them)
@@ -979,6 +997,27 @@ void GpuEngine::ensureTarget(ColorTarget& t, int w, int h)
     t.mips = false;
     t.samples = 1;
     t.plain = false;
+}
+
+void GpuEngine::keepSpare(int w, int h)
+{
+    if (w == m_spareW && h == m_spareH && (m_spare.fbo || w <= 0)) return;
+    freeTarget(m_spare);
+    m_spareW = m_spareH = 0;
+    if (w <= 0 || h <= 0) return;
+    ensureTarget(m_spare, w, h);
+    // Written once, its smaller copies too: drivers reserve the memory with the first use.
+    GLint prev = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+    glBindFramebuffer(GL_FRAMEBUFFER, m_spare.fbo);
+    const float black[4] = {0, 0, 0, 0};
+    glClearBufferfv(GL_COLOR, 0, black);
+    glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prev));
+    glBindTexture(GL_TEXTURE_2D, m_spare.tex);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    m_spareW = w;
+    m_spareH = h;
 }
 
 void GpuEngine::freeTarget(ColorTarget& t)

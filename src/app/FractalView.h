@@ -33,6 +33,7 @@ public:
     void setView(const core::View& v);     // jumps there, stopping any motion
     const core::View& view() const { return m_view; }
     void setAntiAliasing(int samplesPerSide);
+    bool inMotion() const;   // dragged, turned, zoomed or on autopilot, now or a moment ago
     void setZoomStep(double factorPerNotch) { m_zoomStep = std::clamp(factorPerNotch, 1.05, 16.0); }
     // What is kept and computed ahead so zooming stays sharp (render::ZoomOptions).
     void setZoomOptions(const render::ZoomOptions& o);
@@ -175,7 +176,7 @@ private:
     core::View m_view;
     core::FractalParams m_fractal;
     core::ColorParams m_colors;
-    int m_aa = 2;
+    int m_aa = 3;
     double m_zoomStep = 1.5;
     render::ZoomOptions m_zoom;
 

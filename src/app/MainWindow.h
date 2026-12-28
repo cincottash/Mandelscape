@@ -350,4 +350,5 @@ private:
     QTimer m_statusTimer;
     QString m_lastGpuLine;
     bool m_thumbsPending = true;
+    bool m_thumbsWait = false;      // until the picture rests
 };
