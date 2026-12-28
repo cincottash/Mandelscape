@@ -157,6 +157,7 @@ private:
     QFrame* makeCard(const QString& title, QVBoxLayout** body);
     QToolButton* linkButton(const QString& text);
     void updateStretch();
+    void fitMinimumSize();   // the columns and the bottom bar fit, whatever its buttons say
     void updateLock(const QString& name);   // its padlock shows its own lock, or Lock Cards
     int clampColumn(bool right, int px) const;
     QWidget* buildFractalCard();
@@ -305,6 +306,7 @@ private:
     // Bottom bar
     QPushButton* m_backBtn = nullptr;
     QPushButton* m_forwardBtn = nullptr;
+    QFrame* m_bottomBar = nullptr;
     QPushButton* m_autoBtn = nullptr;
     QPushButton* m_recordBtn = nullptr;   // Record Zoom…, or Stop Recording while the window is recorded live
     QAction* m_recordAct = nullptr;       // the same in the Explore menu

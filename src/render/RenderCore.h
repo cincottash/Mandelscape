@@ -327,8 +327,10 @@ private:
     quint64 m_useCount = 0;         // counts the uses of kept pictures (ColorTarget::usedAt: the newest use)
     bool m_activeAhead = false;     // the pass in progress is a picture computed ahead
     std::vector<core::View> m_aheadFailed;   // views a picture ahead couldn't be made for (not tried again)
-    int m_aheadIter = 0;            // the iteration limit a picture ahead asked for, and which view it was
-    core::View m_aheadIterView;
+    // The iteration limits pictures ahead asked for, each with its view, the newest last. (With only the last one
+    // kept, two such views took turns forever: each time one was raised, the other had forgotten its limit.)
+    struct AheadLimit { int iterations; core::View view; };
+    std::vector<AheadLimit> m_aheadLimits;
     int m_picturesComputed = 0;
     double m_msPerPixelFull = -1;   // the measured cost of a full-resolution pixel, for preview sizing
     double m_recentCost[3] = {-1, -1, -1};   // of the last full pictures
