@@ -238,7 +238,7 @@ private:
     QLabel* m_gpuMessage = nullptr;
     QVBoxLayout* m_leftCol = nullptr;
     QVBoxLayout* m_rightCol = nullptr;
-    QWidget* m_rightScroll = nullptr;
+    QScrollArea* m_rightScroll = nullptr;
     QScrollArea* m_leftScroll = nullptr;
     PanelEdge* m_leftEdge = nullptr;    // the left column's right edge, dragged: its width
     PanelEdge* m_rightEdge = nullptr;   // the right column's left edge

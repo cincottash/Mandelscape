@@ -90,6 +90,9 @@ RecordDialog::RecordDialog(const core::View& current, bool canLoop, const QStrin
             m_format->setItemData(i, 0, Qt::UserRole - 1);   // disabled entry
         }
     }
+    int first = 0;   // the first format this system can write: MP4 on Windows, WebP on Linux
+    while (first + 1 < m_format->count() && !MovieWriter::available(MovieWriter::Format(first), nullptr)) ++first;
+    m_format->setCurrentIndex(first);
     m_format->setToolTip(T("MP4 plays everywhere; animated WebP loops by itself in browsers and chats; "
                            "animated GIF loops anywhere, with 256 colors a frame; "
                            "PNG Frames saves every frame as a picture in a folder."));

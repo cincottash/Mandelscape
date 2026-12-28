@@ -23,8 +23,9 @@ Randomize for a new fractal at every press, an autopilot that dives forever, and
 
 Get `Mandelscape.exe` (Windows) from the [Releases](https://github.com/cincottash/Mandelscape/releases) page.
 It is one file: nothing to install. It needs a graphics card with OpenGL 4.3 (any card from about 2012 on).
-A Linux AppImage is built too and is **experimental**: it hasn't been run on a real Linux desktop yet, and MP4
-movies are Windows only there (WebP, GIF and PNG frames work).
+There is a Linux AppImage too: make the file executable and start it. It is tested on Ubuntu 24.04 in a virtual
+computer (GNOME and Xfce on X11, Sway on Wayland), but not yet on a real one with a graphics card. If it can't find
+`fusermount`, install FUSE (`sudo apt install fuse3`). Movies are WebP, GIF or PNG frames there; MP4 is Windows only.
 
 Mandelscape was called mandelbrotSet up to v0.0.6. The first start under the new name keeps your settings,
 Gallery and places, and location files open in every version.

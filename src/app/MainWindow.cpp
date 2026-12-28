@@ -266,7 +266,9 @@ void MainWindow::buildMenus()
     });
     settings->addAction(T("Reset Settings to Defaults…"), this, [this] {
         if (m_interactive && QMessageBox::question(this, T("Reset Settings"),
-                                                   T("Put every setting back to its default? Saved places and the language are kept.")) != QMessageBox::Yes)
+                                                   T("Put every setting back to its default? Saved places and the language are kept."),
+                                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes)
+                != QMessageBox::Yes)
             return;
         const QString keepLanguage = m_s.language;
         m_s = Settings();
@@ -375,7 +377,8 @@ void MainWindow::buildMenus()
         if (m_interactive
             && QMessageBox::question(this, T("Delete Palette"),
                                      T("Delete the palette \"%1\"? Pictures that use it change to the "
-                                       "Seahorse palette.").arg(name))
+                                       "Seahorse palette.").arg(name),
+                                     QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes)
                    != QMessageBox::Yes)
             return;
         deleteCustomPalette(name);
@@ -682,6 +685,14 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* e)
         auto* w = static_cast<QWidget*>(watched);
         if (followsOpacity(w)) w->setWindowOpacity(m_s.windowOpacity / 100.0);
     }
+    // A column's cards changed (a card appeared, moved here or needs more room): the column shows all of them.
+    if (e->type() == QEvent::LayoutRequest && m_leftScroll && m_rightScroll) {
+        for (bool right : {false, true}) {
+            QScrollArea* area = right ? m_rightScroll : m_leftScroll;
+            if (watched == area->widget() && clampColumn(right, area->width()) > area->width())
+                setColumnWidth(right, area->width(), false);
+        }
+    }
     return QMainWindow::eventFilter(watched, e);
 }
 
@@ -878,13 +889,14 @@ int MainWindow::columnWidth(bool right) const
 
 int MainWindow::clampColumn(bool right, int px) const
 {
-    // At least what the column's cards need side by side (with the scroll bar), never less than 300; at most what
-    // leaves the picture 400 pixels between the columns.
-    QScrollArea* area = right ? qobject_cast<QScrollArea*>(m_rightScroll) : m_leftScroll;
+    // At least what the column's cards need side by side (with the scroll bar), never less than 300, and more than the
+    // usual width where the words are longer (Spanish) or the font is wider; at most what leaves the picture 400 pixels
+    // between the columns.
+    QScrollArea* area = right ? m_rightScroll : m_leftScroll;
     int least = 300;
     if (area && area->widget()) {
         const int need = area->widget()->minimumSizeHint().width() + area->verticalScrollBar()->sizeHint().width();
-        least = std::clamp(need, 300, kColumnWidth);
+        least = std::max(need, 300);
     }
     int most = 900;
     QWidget* body = m_leftScroll ? m_leftScroll->parentWidget() : nullptr;
@@ -899,7 +911,7 @@ int MainWindow::clampColumn(bool right, int px) const
 
 void MainWindow::setColumnWidth(bool right, int px, bool save)
 {
-    QWidget* area = right ? m_rightScroll : static_cast<QWidget*>(m_leftScroll);
+    QScrollArea* area = right ? m_rightScroll : m_leftScroll;
     if (!area) return;
     const int w = clampColumn(right, px);
     if (area->minimumWidth() != w || area->maximumWidth() != w) {
@@ -908,7 +920,7 @@ void MainWindow::setColumnWidth(bool right, int px, bool save)
     }
     if (!save) return;
     int& kept = right ? m_s.rightColumnWidth : m_s.leftColumnWidth;
-    const int keep = w == kColumnWidth ? 0 : w;   // the usual width isn't written down
+    const int keep = w == clampColumn(right, kColumnWidth) ? 0 : w;   // the usual width isn't written down
     if (kept != keep) {
         kept = keep;
         saveSettingsSoon();
@@ -1524,7 +1536,8 @@ void MainWindow::buildUi()
                     });
                     menu.addAction(T("Remove…"), this, [this, i] {
                         if (QMessageBox::question(this, T("Remove Picture"),
-                                                  T("Remove \"%1\" from the Gallery?").arg(m_gallery[i].name))
+                                                  T("Remove \"%1\" from the Gallery?").arg(m_gallery[i].name),
+                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes)
                             == QMessageBox::Yes)
                             removeGalleryItem(i);
                     });
@@ -1594,7 +1607,7 @@ void MainWindow::buildUi()
     // The columns' inner edges, beside the picture: dragged, the column gets wider or narrower at once and the width
     // is kept; double-click (or right-click, Reset Column Width): the usual width.
     auto edge = [this](bool right) {
-        auto* e = new PanelEdge(right ? m_rightScroll : static_cast<QWidget*>(m_leftScroll),
+        auto* e = new PanelEdge(right ? m_rightScroll : m_leftScroll,
                                 right ? PanelEdge::Side::Left : PanelEdge::Side::Right, 12,
                                 right ? "rightColumnEdge" : "leftColumnEdge");
         e->moving = [this, right](int px) { setColumnWidth(right, px, false); };
@@ -1604,8 +1617,8 @@ void MainWindow::buildUi()
     };
     m_leftEdge = edge(false);
     m_rightEdge = edge(true);
-    m_leftScroll->setFixedWidth(m_s.leftColumnWidth > 0 ? m_s.leftColumnWidth : kColumnWidth);
-    rightScroll->setFixedWidth(m_s.rightColumnWidth > 0 ? m_s.rightColumnWidth : kColumnWidth);
+    setColumnWidth(false, columnWidth(false), false);
+    setColumnWidth(true, columnWidth(true), false);
 
     // Bottom bar
     auto* bottom = new QFrame;
