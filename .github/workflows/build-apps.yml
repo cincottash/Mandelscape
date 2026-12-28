@@ -40,8 +40,16 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version="${GITHUB_REF_NAME#v}"
           else
-            latest=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
-            latest=${latest:-v0.0.0}
+            # The newest release in this commit's history, and how many merges came after it. A merge whose release
+            # isn't published yet counts too, so two quick merges never work out the same version.
+            latest=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "$GITHUB_SHA" 2>/dev/null || true)
+            if [[ -n "$latest" ]]; then
+              steps=$(git rev-list --count --first-parent "$latest..$GITHUB_SHA")
+            else
+              latest=v0.0.0
+              steps=1
+            fi
+            (( steps > 0 )) || steps=1
             IFS=. read -r major minor patch <<< "${latest#v}"
             message=$(git log -1 --format=%s "$GITHUB_SHA")
             pr_title=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" --jq '.[0].title // ""' 2>/dev/null || true)
@@ -52,12 +60,12 @@ jobs:
             elif grep -qi '\[minor\]' <<< "$message $pr_title"; then
               version="${major}.$((minor + 1)).0"
             else
-              version="${major}.${minor}.$((patch + 1))"
+              version="${major}.${minor}.$((patch + steps))"
             fi
             if [[ "$GITHUB_EVENT_NAME" != "push" ]]; then
               version="${version}-test.${GITHUB_RUN_NUMBER}"
             fi
-            echo "Latest release tag: $latest"
+            echo "Latest release tag: $latest, merges since: $steps"
           fi
           echo "Version: $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -227,5 +235,11 @@ jobs:
         run: |
           ls -l dist
           gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Mandelscape $VERSION" --generate-notes \
+            --title "Mandelscape $VERSION" --generate-notes --latest=false \
             dist/Mandelscape.exe dist/Mandelscape-x86_64.AppImage
+          # "Latest" goes to the highest version, not to the release published last: two quick merges can finish in
+          # either order.
+          highest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq '.[].tagName' | sort -V | tail -n 1)
+          echo "Highest release: $highest"
+          gh release edit "$highest" --repo "$GITHUB_REPOSITORY" --latest

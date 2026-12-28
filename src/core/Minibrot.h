@@ -26,7 +26,8 @@ int findPeriod(const BigFloat& x, const BigFloat& y, const FloatExp& radius, int
 bool findNucleus(BigFloat& x, BigFloat& y, int period, long precision, const std::atomic<bool>* cancel = nullptr);
 // The size estimate of the minibrot at a nucleus.
 ComplexExp minibrotSize(const BigFloat& x, const BigFloat& y, int period);
-// All three: the minibrot nearest the view's center (within the view).
+// All three: a minibrot in the view, near its center if there is one there. Always a small copy of the whole set, never
+// the whole set itself or a round bulb: a loop into those wouldn't end where it starts.
 Minibrot findMinibrot(const View& v, int maxPeriod = 200000, const std::atomic<bool>* cancel = nullptr);
 
 // The view, framed like the whole set, that shows a minibrot.

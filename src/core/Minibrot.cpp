@@ -61,9 +61,20 @@ void setCE(MpC& z, const ComplexExp& v)
 
 }  // namespace
 
-int findPeriod(const BigFloat& x, const BigFloat& y, const FloatExp& radius, int maxPeriod, const std::atomic<bool>* cancel)
+namespace {
+
+// 1 / z
+ComplexExp inverse(const ComplexExp& z)
 {
-    const long bits = std::max<long>(64, long(-radius.log2Abs()) + 64);
+    return ComplexExp(z.x, -z.y, z.e) * (FloatExp(1.0) / (z.abs() * z.abs()));
+}
+
+// Follows the orbit of (x, y) and calls hit(n) for every n whose nucleus of period n lies within about `radius`, until
+// hit() returns true, the orbit escapes or maxPeriod is reached. Returns the number of steps taken.
+template <typename Hit>
+int walkPeriods(const BigFloat& x, const BigFloat& y, const FloatExp& radius, int maxPeriod, const std::atomic<bool>* cancel, Hit hit)
+{
+    const long bits = std::max<long>({64, x.precision(), long(-radius.log2Abs()) + 64});
     MpC c(bits), z(bits), t(bits);
     mpfr_set(c.re, x.raw(), MPFR_RNDN);
     mpfr_set(c.im, y.raw(), MPFR_RNDN);
@@ -76,13 +87,50 @@ int findPeriod(const BigFloat& x, const BigFloat& y, const FloatExp& radius, int
         mpfr_add(z.re, z.re, c.re, MPFR_RNDN);
         mpfr_add(z.im, z.im, c.im, MPFR_RNDN);
         const ComplexExp zc = toCE(z);
-        if (zc.log2Abs() > 2.0) return 0;   // |z| > 4: escaped before any nucleus showed up
+        if (zc.log2Abs() > 2.0) return n;   // |z| > 4: escaped
         // The disk of points around c maps to about a disk of radius |dz| r around z: when it holds 0, a nucleus of
         // period n is inside.
-        if (zc.abs() < dz.abs() * radius) return n;
-        if (cancel && (n & 1023) == 0 && cancel->load()) return 0;
+        if (zc.abs() < dz.abs() * radius && hit(n)) return n;
+        if (cancel && (n & 1023) == 0 && cancel->load()) return n;
     }
-    return 0;
+    return maxPeriod;
+}
+
+// Whether the shape at a nucleus is a heart (a small copy of the whole set) and not a round bulb on the side of one.
+// The estimate is near 0 for a heart and near 1 for a disk.
+bool isHeart(const BigFloat& x, const BigFloat& y, int period)
+{
+    const long bits = std::max(x.precision(), y.precision());
+    MpC c(bits), z(bits), t(bits);
+    mpfr_set(c.re, x.raw(), MPFR_RNDN);
+    mpfr_set(c.im, y.raw(), MPFR_RNDN);
+    mpfr_set(z.re, c.re, MPFR_RNDN);
+    mpfr_set(z.im, c.im, MPFR_RNDN);
+    const FloatExp two(2.0);
+    const ComplexExp one(1.0, 0.0);
+    ComplexExp dc = one, dz = one, dcdc, dcdz;   // the orbit's derivatives by c and by its start, first and second
+    for (int i = 1; i < period; ++i) {
+        const ComplexExp zc = toCE(z);
+        dcdc = (zc * dcdc + dc * dc) * two;
+        dcdz = (zc * dcdz + dc * dz) * two;
+        dc = zc * dc * two + one;
+        dz = zc * dz * two;
+        mul(z, z, z, t);
+        mpfr_add(z.re, z.re, c.re, MPFR_RNDN);
+        mpfr_add(z.im, z.im, c.im, MPFR_RNDN);
+    }
+    if (dc.isZero() || dz.isZero()) return false;
+    const ComplexExp e = -((dcdc * inverse(dc) * FloatExp(0.5) + dcdz * inverse(dz)) * inverse(dc * dz));
+    return e.abs() < (e - one).abs();
+}
+
+}  // namespace
+
+int findPeriod(const BigFloat& x, const BigFloat& y, const FloatExp& radius, int maxPeriod, const std::atomic<bool>* cancel)
+{
+    int period = 0;
+    walkPeriods(x, y, radius, maxPeriod, cancel, [&](int n) { period = n; return true; });
+    return period;
 }
 
 bool findNucleus(BigFloat& x, BigFloat& y, int period, long precision, const std::atomic<bool>* cancel)
@@ -92,6 +140,7 @@ bool findNucleus(BigFloat& x, BigFloat& y, int period, long precision, const std
     mpfr_set(c.re, x.raw(), MPFR_RNDN);
     mpfr_set(c.im, y.raw(), MPFR_RNDN);
     double lastStep = INFINITY;
+    bool settled = false;
     for (int it = 0; it < 80; ++it) {
         mpfr_set_zero(z.re, 1);
         mpfr_set_zero(z.im, 1);
@@ -119,10 +168,14 @@ bool findNucleus(BigFloat& x, BigFloat& y, int period, long precision, const std
         mpfr_sub(c.re, c.re, step.re, MPFR_RNDN);
         mpfr_sub(c.im, c.im, step.im, MPFR_RNDN);
         const double ls = s.log2Abs();
-        if (!std::isfinite(ls) || ls < -double(bits) + 24) break;   // settled to the precision in use
+        if (!std::isfinite(ls) || ls < -double(bits) + 24) {         // settled to the precision in use
+            settled = true;
+            break;
+        }
         if (it > 20 && ls > lastStep + 4) return false;              // wandering off
         lastStep = ls;
     }
+    if (!settled) return false;
     x = BigFloat(bits);
     y = BigFloat(bits);
     mpfr_set(x.raw(), c.re, MPFR_RNDN);
@@ -156,22 +209,57 @@ ComplexExp minibrotSize(const BigFloat& x, const BigFloat& y, int period)
 
 Minibrot findMinibrot(const View& v, int maxPeriod, const std::atomic<bool>* cancel)
 {
-    Minibrot m;
-    const FloatExp radius = v.scale * FloatExp(1.2);
-    const int p = findPeriod(v.cx, v.cy, radius, maxPeriod, cancel);
-    if (p <= 0) return m;
-    BigFloat x = v.cx, y = v.cy;
     // Enough bits for the minibrot, which is far smaller than the view.
     const long bits = std::max<long>(v.neededPrecision() * 2 + 64, 128);
-    x.setPrecision(bits);
-    y.setPrecision(bits);
-    if (!findNucleus(x, y, p, bits, cancel)) return m;
-    m.period = p;
-    m.x = x;
-    m.y = y;
-    m.size = minibrotSize(x, y, p);
-    m.found = !m.size.isZero() && std::isfinite(m.size.log2Abs());
-    return m;
+    // The nucleus of period p that Newton's method reaches from (x, y), if a small copy of the whole set sits there: in
+    // the view, of that period (not a shorter one that p is a multiple of), and a heart, not a round bulb. Period 1 is
+    // the whole set itself.
+    auto copyAt = [&](BigFloat x, BigFloat y, int p) {
+        Minibrot m;
+        x.setPrecision(bits);
+        y.setPrecision(bits);
+        if (!findNucleus(x, y, p, bits, cancel)) return m;
+        if (!(v.centerOffsetFrom(x, y).abs() < v.scale * FloatExp(1.8))) return m;
+        if (findPeriod(x, y, FloatExp(1.0, -bits + 32), p, cancel) != p || !isHeart(x, y, p)) return m;
+        m.period = p;
+        m.x = x;
+        m.y = y;
+        m.size = minibrotSize(x, y, p);
+        m.found = !m.size.isZero() && std::isfinite(m.size.log2Abs()) && m.size.log2Abs() < -1.0;
+        return m;
+    };
+    // The lowest period around one point that leads to a copy. The search ends after a while: `work` is how many more
+    // orbit steps may go into it.
+    long long work = 4LL * maxPeriod;
+    auto search = [&](const BigFloat& x, const BigFloat& y, const FloatExp& radius) {
+        Minibrot found;
+        int tries = 0;
+        work -= walkPeriods(x, y, radius, int(std::min<long long>(maxPeriod, std::max(0LL, work))), cancel, [&](int n) {
+            if (n < 2) return false;
+            found = copyAt(x, y, n);
+            work -= 20LL * n;
+            return found.found || ++tries >= 60 || work <= 0;
+        });
+        return found;
+    };
+    // Around the view's center first; then from points all over the view, a finer grid when the first has none: the
+    // largest copy found.
+    Minibrot best = search(v.cx, v.cy, v.scale * FloatExp(1.2));
+    for (int cells : {5, 11}) {
+        if (best.found) break;
+        const int rows = cells * 3 / 5;
+        const double stepX = 3.4 / cells, stepY = 2.0 / rows;
+        for (int i = 0; i < cells * rows && work > 0; ++i) {
+            if (cancel && cancel->load()) return Minibrot();
+            const ComplexExp off = ComplexExp((i % cells - (cells - 1) / 2.0) * stepX, (i / cells - (rows - 1) / 2.0) * stepY) * v.scale;
+            BigFloat ox(bits), oy(bits);
+            ox.set(off.re());
+            oy.set(off.im());
+            const Minibrot m = search(v.cx + ox, v.cy + oy, v.scale * FloatExp(0.5 * std::hypot(stepX, stepY)));
+            if (m.found && (!best.found || best.size.abs() < m.size.abs())) best = m;
+        }
+    }
+    return best;
 }
 
 View minibrotHome(const Minibrot& m)
