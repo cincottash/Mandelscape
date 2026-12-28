@@ -182,12 +182,6 @@ bool GpuEngine::init(QString* error)
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, b);
         glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(zero), zero, GL_DYNAMIC_DRAW);
     }
-    glGenBuffers(1, &m_state);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_state);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(kGroupTiles) * kMaxTile * kMaxTile * 5 * 16, nullptr, GL_DYNAMIC_COPY);
-    glGenBuffers(1, &m_blocks);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_blocks);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(kGroupTiles) * kBlocksPerTile * 4, nullptr, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     glGenTextures(1, &m_paletteTex);
     glBindTexture(GL_TEXTURE_2D, m_paletteTex);
@@ -221,8 +215,10 @@ void GpuEngine::release()
     }
     m_bloomW = m_bloomH = 0;
     if (m_progBoxes) { glDeleteProgram(m_progBoxes); m_progBoxes = 0; }
-    for (unsigned* b : {&m_refF, &m_refX, &m_blaF, &m_blaX, &m_stats, &m_state, &m_blocks})
+    for (unsigned* b : {&m_refF, &m_refX, &m_blaF, &m_blaX, &m_stats, &m_list[0], &m_list[1], &m_blocks})
         if (*b) { glDeleteBuffers(1, b); *b = 0; }
+    m_blocksBytes = 0;
+    m_tiles.clear();
     if (m_vao) { glDeleteVertexArrays(1, &m_vao); m_vao = 0; }
     if (m_paletteTex) { glDeleteTextures(1, &m_paletteTex); m_paletteTex = 0; }
     m_ready = false;
@@ -607,31 +603,61 @@ void GpuEngine::beginFrame(RawFrame& frame, const PassParams& p)
 
 void GpuEngine::queueTiles(const QList<QRect>& areas)
 {
-    // Tiles of at most kMaxTile on a side: one state slot each, so every slice of work stays short.
-    m_groupActive = false;
-    m_resume = false;
-    m_tileSize = kMaxTile;
+    // Tiles of at most kMaxTile on a side, row by row: neighbors need about as many iterations and run together.
     m_tiles.clear();
-    QList<QRect> tiles;
-    QRect all;
     m_totalPixels = 0;
     for (const QRect& a : areas) {
         if (a.isEmpty()) continue;
-        all |= a;
         m_totalPixels += qint64(a.width()) * a.height();
-        for (int y = a.top(); y <= a.bottom(); y += m_tileSize)
-            for (int x = a.left(); x <= a.right(); x += m_tileSize)
-                tiles << QRect(x, y, std::min(m_tileSize, a.right() + 1 - x), std::min(m_tileSize, a.bottom() + 1 - y));
+        for (int y = a.top(); y <= a.bottom(); y += kMaxTile)
+            for (int x = a.left(); x <= a.right(); x += kMaxTile)
+                m_tiles.push_back(QRect(x, y, std::min(kMaxTile, a.right() + 1 - x), std::min(kMaxTile, a.bottom() + 1 - y)));
     }
-    // The middle first: the eye goes there, and it is where a zoom is aimed.
-    const QPointF mid = QRectF(all).center();
-    std::stable_sort(tiles.begin(), tiles.end(), [&](const QRect& a, const QRect& b) {
-        const QPointF da = QRectF(a).center() - mid, db = QRectF(b).center() - mid;
-        return da.x() * da.x() + da.y() * da.y() < db.x() * db.x() + db.y() * db.y();
-    });
-    for (const QRect& r : tiles) m_tiles.push_back(r);
-    m_donePixels = 0;
-    m_msPerPixel = -1;
+    m_startedPixels = 0;
+    m_nextTile = 0;
+    m_listCount = 0;
+    m_listRounds = 0;
+    m_marking = false;
+    m_phase = m_pass.boxing && !m_littleInside ? 1 : 0;
+}
+
+void GpuEngine::ensurePassBuffers()
+{
+    if (!m_list[0]) {
+        glGenBuffers(2, m_list);
+        for (unsigned b : m_list) {
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, b);
+            glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(kListTiles) * kMaxTile * kMaxTile * 5 * 16, nullptr, GL_DYNAMIC_COPY);
+        }
+        glGenBuffers(1, &m_blocks);
+    }
+    const qint64 bytes = qint64(m_pass.boxing ? std::max<size_t>(m_tiles.size(), 1) : 1) * kBlocksPerTile * 4;
+    if (bytes > m_blocksBytes) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_blocks);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(bytes), nullptr, GL_DYNAMIC_COPY);
+        m_blocksBytes = bytes;
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+qint64 GpuEngine::phasePixels(const QRect& tile, int phase)
+{
+    const qint64 all = qint64(tile.width()) * tile.height();
+    if (phase == 0) return all;
+    // The pixels on the borders of the tile's blocks of this size (iterate.comp's onBlockBorder).
+    auto borders = [&](int size) {
+        auto lines = [size](int length) {
+            const int rest = length % size;
+            return length / size * 2 + std::min(rest, 2);
+        };
+        return all - qint64(tile.width() - lines(tile.width())) * (tile.height() - lines(tile.height()));
+    };
+    switch (phase) {
+    case 1: return borders(64);
+    case 2: return borders(16) - borders(64);
+    case 3: return all - borders(16);
+    default: return all - borders(64);
+    }
 }
 
 void GpuEngine::startPass(RawFrame& frame, const PassParams& p)
@@ -669,7 +695,8 @@ void GpuEngine::startShiftedPass(RawFrame& frame, const PassParams& p, const Raw
 
 double GpuEngine::passProgress() const
 {
-    return m_totalPixels > 0 ? double(m_donePixels) / double(m_totalPixels) : 1.0;
+    if (m_totalPixels <= 0 || m_tiles.empty()) return 1.0;
+    return double(m_startedPixels - qint64(m_listCount)) / double(m_totalPixels);
 }
 
 void GpuEngine::bindPassUniforms()
@@ -717,38 +744,34 @@ void GpuEngine::bindPassUniforms()
                          && p.view.scale.log2Abs() > -10.0;
     glUniform1i(loc("uShallowCheck"), shallow ? 1 : 0);
     glUniform2f(loc("uRefC"), float(m_refC.x()), float(m_refC.y()));
+    m_loc.origin = loc("uOrigin");
+    m_loc.tileSize = loc("uTileSize");
+    m_loc.budget = loc("uStepBudget");
+    m_loc.list = loc("uList");
+    m_loc.listCount = loc("uListCount");
+    m_loc.pixelSet = loc("uPixelSet");
+    m_loc.blockBase = loc("uBlockBase");
 }
 
-void GpuEngine::dispatchTile(const QRect& r, int slot, int budget, bool resume, int pixelSet)
-{
-    auto loc = [&](const char* n) { return glGetUniformLocation(m_passProg, n); };
-    glUniform2i(loc("uOrigin"), r.x(), r.y());
-    glUniform2i(loc("uTileSize"), r.width(), r.height());
-    glUniform1i(loc("uIterBudget"), budget);
-    glUniform1i(loc("uResume"), resume ? 1 : 0);
-    glUniform1i(loc("uStateBase"), slot * kMaxTile * kMaxTile);
-    glUniform1i(loc("uPixelSet"), pixelSet);
-    glUniform1i(loc("uBlockBase"), slot * kBlocksPerTile);
-    glDispatchCompute(GLuint((r.width() + 7) / 8), GLuint((r.height() + 7) / 8), 1);
-}
-
-int GpuEngine::iterationsPerDispatch(long long groupPixels, double sliceMs) const
+int GpuEngine::roundSteps(double pixels, double wanted, double sliceMs) const
 {
     if (m_chunkOverride > 0) return m_chunkOverride;
-    // At worst every active pixel of the group runs the whole budget: keep that under a fixed amount of work, so
-    // one dispatch never keeps the graphics card busy long enough for Windows to reset its driver (about 2 s).
-    // Boxing's border phases touch only a share of the pixels (64-pixel borders 1/16, 16-pixel borders 3/16).
-    const double share = m_phase == 1 ? 0.07 : m_phase == 2 ? 0.2 : 1.0;
-    const double pixels = double(std::max<long long>(groupPixels, 1)) * share;
-    double perPixel = kWorkCap / pixels;
+    // A few pixels take as long as many: a step can't start before the one before it is done. So a round counts as at
+    // least this many pixels.
+    constexpr double kFewPixels = 65536;
+    pixels = std::max(pixels, kFewPixels);
+    // Worth its round trip.
+    wanted = std::max(wanted, m_roundTripMs / (msPerStep() * pixels));
+    // At worst every pixel runs all the steps: keep that under a fixed amount of work, so one dispatch never keeps the
+    // graphics card busy long enough for Windows to reset its driver (about 2 s)...
+    double n = kWorkCap / pixels;
     // ...and no more than fits the time the caller has for this round, so the screen is never held up: unfinished
-    // pixels go on in the next round. Until this card's speed is known, a small round.
-    if (sliceMs > 0) perPixel = std::min(perPixel, m_msPerWork > 0 ? m_roundShare * sliceMs / (m_msPerWork * pixels) : 1000.0);
-    // At least 250 iterations a round (fewer would be mostly the cost of asking), less only where rounds of 250 ran
-    // over their time: inside pixels all run the whole budget, and the border phases keep the card busier than
-    // their number of pixels says.
-    const double least = std::max(40.0, 250.0 * m_roundShare);
-    return int(std::min(double(std::max(m_pass.maxIterations, 1)), std::max(least, perPixel)));
+    // pixels go on in the next round.
+    n = std::min(n, m_roundShare * sliceMs / (msPerStep() * pixels));
+    // At least 250 steps a round (fewer would be mostly the cost of asking), less only where rounds of 250 ran over
+    // their time or fewer are wanted.
+    n = std::max(n, std::max(40.0, 250.0 * m_roundShare));
+    return int(std::min({n, wanted, double(std::max(m_pass.maxIterations, 1))}));
 }
 
 bool GpuEngine::continuePass(RawFrame& frame, double budgetMs)
@@ -757,6 +780,7 @@ bool GpuEngine::continuePass(RawFrame& frame, double budgetMs)
     if (!m_ready) return false;
     QElapsedTimer timer;
     timer.start();
+    ensurePassBuffers();
     glUseProgram(m_passProg);
     bindPassUniforms();
     glBindImageTexture(0, frame.tex0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
@@ -766,100 +790,152 @@ bool GpuEngine::continuePass(RawFrame& frame, double budgetMs)
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, m_blaF);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, m_blaX);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, m_stats);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, m_state);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, m_blocks);
 
-    // Tiles go in groups (enough pixels to fill the graphics card), in rounds of dispatches that each run at most
-    // a fixed amount of work; unfinished pixels resume from their saved state in the next round. With boxing, a
-    // group first does its blocks' borders, then marks the blocks whose border is all inside, then the rest.
-    bool didRound = false;
-    while (m_groupActive || !m_tiles.empty()) {
-        if (didRound && double(timer.nsecsElapsed()) / 1e6 >= budgetMs) break;
-        if (!m_groupActive) {
-            m_group.clear();
-            m_groupPixels = 0;
-            while (!m_tiles.empty() && m_group.size() < kGroupTiles) {
-                const QRect r = m_tiles.front();
-                m_tiles.pop_front();
-                if (r.width() > kMaxTile || r.height() > kMaxTile) {   // never bigger than a state slot holds
-                    for (int y = r.top(); y <= r.bottom(); y += kMaxTile)
-                        for (int x = r.left(); x <= r.right(); x += kMaxTile)
-                            m_tiles.push_front(QRect(x, y, std::min(kMaxTile, r.right() + 1 - x), std::min(kMaxTile, r.bottom() + 1 - y)));
-                    continue;
-                }
-                m_group << r;
-                m_groupPixels += qint64(r.width()) * r.height();
-            }
-            if (m_group.isEmpty()) break;
-            m_groupActive = true;
-            m_phase = m_pass.boxing ? 1 : 0;
-            m_resume = false;
-        }
-        const quint32 zero = 0;
+    // Runs one round's dispatches with this many pixels on the list before it, and says how many are on it after.
+    auto round = [&](quint32 before, auto&& dispatches) {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_stats);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, offsetof(PassStats, unfinished), sizeof(zero), &zero);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        QElapsedTimer t;
-        t.start();
-        const double sliceMs = std::max(1.5, budgetMs - double(timer.nsecsElapsed()) / 1e6);
-        const int budget = iterationsPerDispatch(m_groupPixels, sliceMs);
-        for (int i = 0; i < m_group.size(); ++i) dispatchTile(m_group[i], i, budget, m_resume, m_phase);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, offsetof(PassStats, unfinished), sizeof(before), &before);
+        dispatches();
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-        quint32 unfinished = 0;
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_stats);
-        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, offsetof(PassStats, unfinished), sizeof(unfinished), &unfinished);
+        quint32 after = 0;
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, offsetof(PassStats, unfinished), sizeof(after), &after);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        const double roundMs = double(t.nsecsElapsed()) / 1e6;
-        // A round that ran well over its time: the next ones get proportionally less. Rounds with time to spare
-        // win it back a step at a time.
-        if (roundMs > 1.4 * sliceMs && roundMs > 3.0) m_roundShare = std::max(0.05, m_roundShare * sliceMs / roundMs);
-        else if (roundMs < 0.7 * sliceMs) m_roundShare = std::min(1.0, m_roundShare * 1.2);
-        frame.gpuMs += roundMs;
-        ++frame.rounds;
-        frame.worstRoundMs = std::max(frame.worstRoundMs, roundMs);
-        didRound = true;
-        if (unfinished > 0) {
-            // The unfinished pixels ran the whole budget. When they are most of the round's pixels, its time tells
-            // what a pixel-iteration costs on this card, and so how much fits the next round. (A round where most
-            // pixels left early tells nothing: its time is mostly the cost of asking.)
-            const double share = m_phase == 1 ? 0.07 : m_phase == 2 ? 0.2 : 1.0;
-            if (double(unfinished) >= 0.5 * double(m_groupPixels) * share) {
-                const double per = roundMs / (double(unfinished) * double(budget));
-                m_msPerWork = m_msPerWork < 0 ? per : 0.7 * m_msPerWork + 0.3 * per;
+        return after;
+    };
+    constexpr quint32 kListPixels = quint32(kListTiles) * kMaxTile * kMaxTile;
+    // The first steps of new tiles, and of the list's first round after them: enough for most pixels of an easy view,
+    // few enough that the ones that are done don't wait long for the others they run together with. (Measured with 64
+    // to 1024 on six views.)
+    constexpr double kFirstSteps = 128;
+    bool didRound = false;
+    while (!m_tiles.empty()) {
+        const double left = budgetMs - double(timer.nsecsElapsed()) / 1e6;
+        if (didRound && left <= 0) break;
+        if (m_nextTile >= m_tiles.size() && m_listCount == 0) {
+            // Every pixel of the phase is done (or every block marked): on to what comes next.
+            m_nextTile = 0;
+            if (m_marking) {
+                m_marking = false;
+                ++m_phase;
+            } else if (m_phase == 1 || m_phase == 2) {
+                quint32 inside = 0;
+                if (m_phase == 1) {
+                    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_stats);
+                    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, offsetof(PassStats, inside), sizeof(inside), &inside);
+                    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+                }
+                // Next to no inside pixels on the big blocks' borders: nothing worth boxing. All the other pixels at
+                // once, instead of the small blocks' borders and then the rest.
+                if (m_phase == 1 && double(inside) < 0.01 * double(m_startedPixels)) m_phase = 4;
+                else m_marking = true;
+            } else {
+                m_tiles.clear();
             }
-            m_resume = true;
             continue;
         }
-        if (m_phase == 1 || m_phase == 2) {
-            // Borders done: mark the blocks whose border is all inside, then go on with the next pixels.
+        didRound = true;
+        if (m_marking) {
+            // The borders are done: mark the blocks whose border is all inside.
             glUseProgram(m_progBoxes);
-            auto loc = [&](const char* n) { return glGetUniformLocation(m_progBoxes, n); };
+            const int origin = glGetUniformLocation(m_progBoxes, "uOrigin"), size = glGetUniformLocation(m_progBoxes, "uTileSize"),
+                      base = glGetUniformLocation(m_progBoxes, "uBlockBase");
             glBindImageTexture(0, frame.tex0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32F);
-            glUniform2i(loc("uSize"), frame.rawW, frame.rawH);
-            glUniform1i(loc("uLevel"), m_phase);
-            for (int i = 0; i < m_group.size(); ++i) {
-                const QRect& r = m_group[i];
-                glUniform2i(loc("uOrigin"), r.x(), r.y());
-                glUniform2i(loc("uTileSize"), r.width(), r.height());
-                glUniform1i(loc("uBlockBase"), i * kBlocksPerTile);
+            glUniform2i(glGetUniformLocation(m_progBoxes, "uSize"), frame.rawW, frame.rawH);
+            glUniform1i(glGetUniformLocation(m_progBoxes, "uLevel"), m_phase);
+            for (int i = 0; i < 256 && m_nextTile < m_tiles.size(); ++i, ++m_nextTile) {
+                const QRect& r = m_tiles[m_nextTile];
+                glUniform2i(origin, r.x(), r.y());
+                glUniform2i(size, r.width(), r.height());
+                glUniform1i(base, int(m_nextTile) * kBlocksPerTile);
                 glDispatchCompute(1, 1, 1);   // at most 64 blocks a level
             }
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
             glUseProgram(m_passProg);
             glBindImageTexture(0, frame.tex0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
-            ++m_phase;
-            m_resume = false;
             continue;
         }
-        m_donePixels += m_groupPixels;
-        m_groupActive = false;
+
+        QElapsedTimer t;
+        t.start();
+        const double sliceMs = std::max({1.5, left, m_roundTripMs});
+        // New tiles while there is room on the list, as many as fit the time (and are worth a round trip).
+        const size_t firstTile = m_nextTile;
+        qint64 pixels = 0;
+        const double fits = std::min(double(m_groupTiles) * kMaxTile * kMaxTile,
+                                     std::max(m_roundShare * sliceMs, m_roundTripMs) / (msPerStep() * kFirstSteps));
+        while (m_nextTile < m_tiles.size() && m_nextTile - firstTile < 256) {
+            const qint64 more = phasePixels(m_tiles[m_nextTile], m_phase);
+            if (qint64(m_listCount) + pixels + more > kListPixels || (pixels > 0 && double(pixels + more) > fits)) break;
+            pixels += more;
+            ++m_nextTile;
+        }
+        int budget = 0;
+        quint32 unfinished = 0;   // of the round's own pixels
+        if (m_nextTile > firstTile) {
+            budget = roundSteps(double(pixels), kFirstSteps, sliceMs);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, m_list[m_listAt]);   // behind those already there
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, m_list[1 - m_listAt]);
+            const quint32 after = round(m_listCount, [&] {
+                glUniform1i(m_loc.list, 0);
+                glUniform1i(m_loc.budget, budget);
+                glUniform1i(m_loc.pixelSet, m_phase);
+                for (size_t i = firstTile; i < m_nextTile; ++i) {
+                    const QRect& r = m_tiles[i];
+                    glUniform2i(m_loc.origin, r.x(), r.y());
+                    glUniform2i(m_loc.tileSize, r.width(), r.height());
+                    glUniform1i(m_loc.blockBase, m_pass.boxing ? int(i) * kBlocksPerTile : 0);
+                    glDispatchCompute(GLuint((r.width() + 7) / 8), GLuint((r.height() + 7) / 8), 1);
+                }
+            });
+            unfinished = after - m_listCount;
+            m_listCount = after;
+            m_listRounds = 0;
+            m_startedPixels += pixels;
+        } else {
+            // On with the unfinished ones, twice as long each time.
+            pixels = m_listCount;
+            budget = roundSteps(double(pixels), kFirstSteps * double(1 << std::min(m_listRounds, 14)), sliceMs);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, m_list[m_listAt]);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, m_list[1 - m_listAt]);
+            unfinished = round(0, [&] {
+                glUniform1i(m_loc.list, 1);
+                glUniform1ui(m_loc.listCount, m_listCount);
+                glUniform1i(m_loc.budget, budget);
+                glDispatchCompute((m_listCount + 63) / 64, 1, 1);
+            });
+            m_listCount = unfinished;
+            m_listAt = 1 - m_listAt;
+            ++m_listRounds;
+        }
+        const double roundMs = double(t.nsecsElapsed()) / 1e6;
+        // A round with next to no work is all round trip (its steps, half a microsecond each, taken off).
+        if (pixels < 16384 && budget <= 1024)
+            m_roundTripMs = 0.7 * m_roundTripMs + 0.3 * std::clamp(roundMs - 5e-4 * double(budget), 0.05, 5.0);
+        const double workMs = std::max(roundMs - m_roundTripMs, 0.2 * roundMs);
+        // A round that ran well over its time: the next ones get proportionally less. Rounds with time to spare
+        // win it back a step at a time.
+        if (workMs > 1.4 * sliceMs && workMs > 3.0) m_roundShare = std::max(0.05, m_roundShare * sliceMs / workMs);
+        else if (workMs < 0.7 * sliceMs) m_roundShare = std::min(1.0, m_roundShare * 1.2);
+        frame.gpuMs += roundMs;
+        ++frame.rounds;
+        frame.worstRoundMs = std::max(frame.worstRoundMs, roundMs);
+        // The unfinished pixels ran all the round's steps. When they are most of its pixels, and not just a few, its
+        // time tells what a pixel's step costs on this card, and so how much fits the next round. (A round where most
+        // pixels left early tells nothing: its time is mostly the cost of asking.)
+        if (pixels >= 16384 && double(unfinished) >= 0.5 * double(pixels)) {
+            const double per = workMs / (double(unfinished) * double(budget));
+            m_msPerWork = m_msPerWork < 0 ? per : 0.7 * m_msPerWork + 0.3 * per;
+        }
     }
     glUseProgram(0);
-    if (!m_tiles.empty() || m_groupActive) return false;
+    if (!m_tiles.empty()) return false;
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_stats);
     glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(PassStats), &frame.stats);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    // The next picture is most likely a neighbor of this one: with next to nothing black in it, boxing isn't tried.
+    if (!frame.shifted) m_littleInside = double(frame.stats.inside) < 0.002 * double(m_totalPixels);
     frame.complete = true;
     return true;
 }

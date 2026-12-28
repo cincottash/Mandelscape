@@ -923,6 +923,11 @@ bool RenderCore::step(double budgetMs, bool moving)
                         cover = true;
                     }
                 }
+                // Nothing tried, the screen is blurred: the cost of a pixel, learned from finished pictures, says that
+                // none would arrive in time. It may be wrong by now (measured while another program had the card, or
+                // on another view), and without a picture it would never be measured again. So it fades until one is
+                // tried: a few tenths of a second later.
+                if (wantDiv == 0 && shown > 1.02) m_msPerPixelFull *= 0.93;
             }
         }
     } else if (!frontCurrent) {

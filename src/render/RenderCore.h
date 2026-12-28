@@ -162,6 +162,8 @@ public:
     double lastBuddhaHitsPerPixel = 0;   // of the last Buddhabrot renderImage()
     // The Buddhabrot's picture() has this many pixels of margin around the view on each side (0 for the others).
     int pictureMargin() const;
+    // Testing: as if finished pictures had shown that a pixel costs this much.
+    void setPixelCostForTests(double ms) { m_msPerPixelFull = ms; }
     // Testing: renderImage() keeps the raw numbers of its last piece here when this is on.
     bool captureRaw = false;
     std::vector<float> capturedRaw0, capturedRaw1;
