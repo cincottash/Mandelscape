@@ -411,7 +411,8 @@ bool MovieWriter::available(Format f, QString* why)
 
 bool MovieWriter::savePicture(const QImage& img, const QString& path)
 {
-    if (!path.endsWith(QLatin1String(".png"), Qt::CaseInsensitive)) return img.save(path);
+    // (Qt's usual JPEG quality, 75, shows around the finest lines.)
+    if (!path.endsWith(QLatin1String(".png"), Qt::CaseInsensitive)) return img.save(path, nullptr, 93);
     return img.save(path, "PNG", kPngQuality);
 }
 

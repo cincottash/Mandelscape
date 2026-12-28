@@ -30,7 +30,12 @@
 
 namespace {
 
-void say(const QString& text) { fprintf(stderr, "%s\n", qPrintable(text)); }
+void say(const QString& text)
+{
+    // In one piece: stderr has no buffer, and fprintf wrote character by character (minutes, to a file on a busy disk).
+    const QByteArray line = text.toLocal8Bit() + '\n';
+    fwrite(line.constData(), 1, size_t(line.size()), stderr);
+}
 
 // The graphics card without any window: a context, an invisible surface and the engine.
 struct HiddenGraphics {

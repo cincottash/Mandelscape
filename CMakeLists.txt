@@ -118,9 +118,10 @@ if(STATIC_BUILD AND MINGW)
 endif()
 
 if(STATIC_BUILD)
-    # Only the image plugins the app uses (SVG for icons and style-sheet images).
+    # Only the image plugins the app uses (SVG for icons and style-sheet images, JPEG for Save Picture; PNG is part of
+    # Qt itself).
     qt_import_plugins(app
-        INCLUDE_BY_TYPE imageformats Qt6::QSvgPlugin
+        INCLUDE_BY_TYPE imageformats Qt6::QSvgPlugin Qt6::QJpegPlugin
         INCLUDE_BY_TYPE iconengines Qt6::QSvgIconPlugin)
     if(WIN32)
         # The normal Windows display plugin, plus "offscreen" for invisible tests (QT_QPA_PLATFORM=offscreen).
