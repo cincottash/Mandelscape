@@ -136,7 +136,9 @@ QString ask(QWidget* parent, const QString& current, bool firstRun)
         const QString p = path->text().trimmed();
         if (p.isEmpty()) return;
         if (!QDir(p).exists()) {
-            if (QMessageBox::question(&d, T("Create Folder?"), T("This folder doesn't exist. Create it?\n\n%1").arg(p))
+            // (Yes is named as the answer Enter gives: by itself Qt takes the first button, and on Linux that is No.)
+            if (QMessageBox::question(&d, T("Create Folder?"), T("This folder doesn't exist. Create it?\n\n%1").arg(p),
+                                      QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes)
                 != QMessageBox::Yes)
                 return;
             if (!QDir().mkpath(p)) {

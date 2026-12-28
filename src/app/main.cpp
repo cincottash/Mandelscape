@@ -155,10 +155,17 @@ bool chooseDisplayPlugin()
 int main(int argc, char* argv[])
 {
 #ifdef Q_OS_LINUX
+    const bool pluginGiven = qEnvironmentVariableIsSet("QT_QPA_PLATFORM");
+    const QByteArray plugin = qgetenv("QT_QPA_PLATFORM");
     if (!chooseDisplayPlugin()) return 1;
 #endif
     QApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     QApplication app(argc, argv);
+#ifdef Q_OS_LINUX
+    // That choice was for this window only: the browser and the file manager get the system's own setting back.
+    if (pluginGiven) qputenv("QT_QPA_PLATFORM", plugin);
+    else qunsetenv("QT_QPA_PLATFORM");
+#endif
     QApplication::setApplicationName(QStringLiteral(APP_NAME));
     QApplication::setApplicationDisplayName(QStringLiteral(APP_TITLE));
     QApplication::setApplicationVersion(QStringLiteral(APP_VERSION));

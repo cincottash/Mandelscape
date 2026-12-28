@@ -266,7 +266,9 @@ void MainWindow::buildMenus()
     });
     settings->addAction(T("Reset Settings to Defaults…"), this, [this] {
         if (m_interactive && QMessageBox::question(this, T("Reset Settings"),
-                                                   T("Put every setting back to its default? Saved places and the language are kept.")) != QMessageBox::Yes)
+                                                   T("Put every setting back to its default? Saved places and the language are kept."),
+                                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes)
+                != QMessageBox::Yes)
             return;
         const QString keepLanguage = m_s.language;
         m_s = Settings();
@@ -375,7 +377,8 @@ void MainWindow::buildMenus()
         if (m_interactive
             && QMessageBox::question(this, T("Delete Palette"),
                                      T("Delete the palette \"%1\"? Pictures that use it change to the "
-                                       "Seahorse palette.").arg(name))
+                                       "Seahorse palette.").arg(name),
+                                     QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes)
                    != QMessageBox::Yes)
             return;
         deleteCustomPalette(name);
@@ -1524,7 +1527,8 @@ void MainWindow::buildUi()
                     });
                     menu.addAction(T("Remove…"), this, [this, i] {
                         if (QMessageBox::question(this, T("Remove Picture"),
-                                                  T("Remove \"%1\" from the Gallery?").arg(m_gallery[i].name))
+                                                  T("Remove \"%1\" from the Gallery?").arg(m_gallery[i].name),
+                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes)
                             == QMessageBox::Yes)
                             removeGalleryItem(i);
                     });
