@@ -151,8 +151,8 @@ and the window stays responsive meanwhile.
 
 **What's on Screen, Live** records the window itself, from the moment you start until **■ Stop Recording** (the
 same button, or Ctrl+M): with **Fly the Autopilot** on, the autopilot's whole flight; off, your own zooming and
-dragging. Nothing is computed twice, so the movie is ready the moment you stop, at the window's size or half of
-it, and it plays in real time.
+dragging. Nothing is computed twice: the last pictures are written while you explore on ("● Saving the Movie"), and
+the movie has the window's size or half of it and plays in real time.
 
 <br clear="right">
 
@@ -185,11 +185,12 @@ Mandelscape.exe --record location.json --out zoom.mp4 [--size 1920x1080] [--seco
                 [--anti-aliasing 2] [--loop]            a zoom movie (.mp4, .webp, .gif, or a folder for PNG frames)
                 [--full-quality]                        every frame computed on its own (slower)
 Mandelscape.exe --screenshot window.png                 a picture of the window (no dialogs; for checks)
+Mandelscape.exe --check-graphics                        does this graphics driver compute the fractals right?
 Mandelscape.exe --data-folder FOLDER                    keep settings in FOLDER for this run
 Mandelscape.exe --language es                           Spanish (es) or English (en) for this run only
 ```
 
-Exit codes: 0 done, 2 bad arguments or file, 3 no OpenGL 4.3, 4 rendering failed, 5 couldn't save.
+Exit codes: 0 done, 2 bad arguments or file, 3 no OpenGL 4.3, 4 rendering failed (or computed wrong), 5 couldn't save.
 
 </details>
 
@@ -225,12 +226,16 @@ settings keep their defaults. The `format` name dates from before the app was re
 - A **bilinear approximation** table lets pixels skip thousands of iterations at once while their offset is small.
 - Past about 10⁻²⁴ an **extended-range** shader keeps a power-of-two exponent beside each small number, and
   drops back to plain floats whenever a pixel's offset is large enough.
+- Pixels run in short rounds. The ones that aren't done go on a list, and the next round runs that list: the few
+  pixels that need tens of thousands of iterations, wherever in the picture they are, run side by side instead of
+  holding up their neighbors, and the window never waits for the graphics card.
 - The raw results (escape time, distance, surface direction, angle, stripes) are colored in a separate pass, so
   color changes never recompute the fractal.
 - While the view moves, the last picture follows every movement at once and quick low-resolution previews
   replace it; when the view rests the full picture and then anti-aliasing follow.
 - The local tests compare the graphics card's pixels with brute-force arbitrary-precision iteration at zooms
-  from 1 to 10⁻¹⁵⁰⁰.
+  from 1 to 10⁻¹⁵⁰⁰. `--check-graphics` does a small version of that on any computer, and every build on GitHub
+  runs it with Mesa's software renderer.
 
 </details>
 

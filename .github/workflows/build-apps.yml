@@ -173,6 +173,15 @@ jobs:
           test -s "$RUNNER_TEMP/wayland.png"
           echo "Started through X11, also with QT_QPA_PLATFORM=wayland"
 
+      # Another driver than the one the shaders were written on: Mesa draws them on the processor. Finds mistakes
+      # that a single graphics card's driver forgives.
+      - name: Check the fractals against exact arithmetic (software OpenGL)
+        timeout-minutes: 10
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: xvfb-run -a ./dist/Mandelscape-x86_64.AppImage --check-graphics
+
       - uses: actions/upload-artifact@v4
         with:
           name: Mandelscape-linux

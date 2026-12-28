@@ -11,6 +11,7 @@
 #include "core/Location.h"
 #include "core/Minibrot.h"
 #include "render/GpuEngine.h"
+#include "render/GraphicsCheck.h"
 #include "render/RenderCore.h"
 
 #include <QApplication>
@@ -30,6 +31,53 @@
 namespace {
 
 void say(const QString& text) { fprintf(stderr, "%s\n", qPrintable(text)); }
+
+// The graphics card without any window: a context, an invisible surface and the engine.
+struct HiddenGraphics {
+    QOpenGLContext ctx;
+    QOffscreenSurface surface;
+    render::GpuEngine gpu;
+    // False, and the reason said, when this computer can't.
+    bool start()
+    {
+        QSurfaceFormat fmt;
+        fmt.setVersion(4, 3);
+        fmt.setProfile(QSurfaceFormat::CoreProfile);
+        ctx.setFormat(fmt);
+        if (!ctx.create()) {
+            say(QStringLiteral("No OpenGL context could be created."));
+            return false;
+        }
+        surface.setFormat(ctx.format());
+        surface.create();
+        if (!ctx.makeCurrent(&surface)) {
+            say(QStringLiteral("The OpenGL context couldn't be used."));
+            return false;
+        }
+        QString err;
+        if (gpu.init(&err)) return true;
+        say(err);
+        return false;
+    }
+    void stop()
+    {
+        gpu.release();
+        ctx.doneCurrent();
+    }
+};
+
+// --check-graphics: small pictures against exact arithmetic on the processor.
+int checkGraphicsDriver()
+{
+    HiddenGraphics g;
+    if (!g.start()) return 3;
+    say(QStringLiteral("Graphics driver: %1").arg(g.gpu.rendererName()));
+    const bool ok = render::checkGraphics(g.gpu, say);
+    g.stop();
+    say(ok ? QStringLiteral("This graphics driver computes the fractals right.")
+           : QStringLiteral("This graphics driver computes some fractals wrong. A newer driver may fix it."));
+    return ok ? 0 : 4;
+}
 
 // --render: a picture of a location file, without any window.
 int renderFile(const QString& locationPath, const QString& out, const QString& size, int aa)
@@ -51,30 +99,11 @@ int renderFile(const QString& locationPath, const QString& out, const QString& s
         w = m.captured(1).toInt();
         h = m.captured(2).toInt();
     }
-    QOpenGLContext ctx;
-    QSurfaceFormat fmt;
-    fmt.setVersion(4, 3);
-    fmt.setProfile(QSurfaceFormat::CoreProfile);
-    ctx.setFormat(fmt);
-    QOffscreenSurface surface;
-    if (!ctx.create()) {
-        say(QStringLiteral("No OpenGL context could be created."));
-        return 3;
-    }
-    surface.setFormat(ctx.format());
-    surface.create();
-    if (!ctx.makeCurrent(&surface)) {
-        say(QStringLiteral("The OpenGL context couldn't be used."));
-        return 3;
-    }
-    render::GpuEngine gpu;
-    if (!gpu.init(&err)) {
-        say(err);
-        return 3;
-    }
+    HiddenGraphics g;
+    if (!g.start()) return 3;
     QImage img;
     {
-        render::RenderCore core(gpu);
+        render::RenderCore core(g.gpu);
         core.setFractal(loc.fractal);
         core.setColors(loc.colors);
         int lastPct = -1;
@@ -85,8 +114,7 @@ int renderFile(const QString& locationPath, const QString& out, const QString& s
             return true;
         });
     }
-    gpu.release();
-    ctx.doneCurrent();
+    g.stop();
     if (img.isNull()) {
         say(QStringLiteral("The picture couldn't be rendered: %1").arg(err));
         return 4;
@@ -149,13 +177,16 @@ int main(int argc, char* argv[])
     QCommandLineOption loop(QStringLiteral("loop"), QStringLiteral("With --record: a seamless loop into the mini Mandelbrot nearest the location's center."));
     QCommandLineOption fullQuality(QStringLiteral("full-quality"), QStringLiteral("With --record: compute every frame on its own instead of taking frames from keyframes (several times slower)."));
     QCommandLineOption languageOpt(QStringLiteral("language"), QStringLiteral("Show the app in this language for this run only: en (English) or es (Spanish)."), QStringLiteral("CODE"));
-    cli.addOptions({dataFolder, screenshot, render, out, size, aa, record, seconds, fps, loop, fullQuality, languageOpt});
+    QCommandLineOption check(QStringLiteral("check-graphics"), QStringLiteral("Check that this computer's graphics driver computes the fractals right (small pictures against exact arithmetic) and quit."));
+    cli.addOptions({dataFolder, check, screenshot, render, out, size, aa, record, seconds, fps, loop, fullQuality, languageOpt});
     cli.addPositionalArgument(QStringLiteral("location"), QStringLiteral("A location file to open."));
     cli.process(app);
     if (cli.isSet(languageOpt) && !language::isKnown(cli.value(languageOpt))) {
         say(QStringLiteral("Unknown language \"%1\": use en or es.").arg(cli.value(languageOpt)));
         return 2;
     }
+
+    if (cli.isSet(check)) return checkGraphicsDriver();
 
     if (cli.isSet(render)) {
         if (!cli.isSet(out)) {
