@@ -14,7 +14,11 @@ public:
 
     virtual ~MovieWriter() = default;
     // `path`: the file (MP4, WebP) or the folder (PNG frames).
-    static std::unique_ptr<MovieWriter> create(Format f, const QString& path, int w, int h, int fps, QString* error);
+    // `live`: the frames come at the screen's pace (a live recording): WebP then packs each a little lighter.
+    static std::unique_ptr<MovieWriter> create(Format f, const QString& path, int w, int h, int fps, QString* error,
+                                               bool live = false);
+    // A picture to a file, in the format of its name; PNG at a level that doesn't take seconds (lossless all the same).
+    static bool savePicture(const QImage& img, const QString& path);
     static QStringList formatNames();             // index = Format
     static bool available(Format f, QString* why);
     static QString extension(Format f);           // ".mp4", ".webp", ".gif", "" (a folder)

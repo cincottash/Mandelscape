@@ -17,7 +17,9 @@
 class MovieSink {
 public:
     // Null with a reason when the movie can't be started (the writer opens before this returns).
-    static std::unique_ptr<MovieSink> create(MovieWriter::Format f, const QString& path, int w, int h, int fps, QString* error);
+    // `live`: see MovieWriter::create.
+    static std::unique_ptr<MovieSink> create(MovieWriter::Format f, const QString& path, int w, int h, int fps, QString* error,
+                                             bool live = false);
     ~MovieSink();   // stops at once; finish() first to keep the movie
     MovieSink(const MovieSink&) = delete;
     MovieSink& operator=(const MovieSink&) = delete;
@@ -31,6 +33,8 @@ public:
     bool addOrRepeatLast(const QImage& frame, int repeat, int max);
     // Blocks while more than `max` frames wait (an offline render, which shouldn't run far ahead of the encoder).
     void waitForRoom(int max);
+    bool failed() const;           // the writer stopped (a full disk...); finish() gives the reason
+    int picturesSkipped() const;  // left out by addOrRepeatLast: the encoder was behind and the one before stayed
     int framesWritten() const;
     int pending() const;   // frames handed over and not yet written
     int width() const { return m_w; }
@@ -40,7 +44,7 @@ public:
 
 private:
     MovieSink() = default;
-    void run(MovieWriter::Format f, QString path, int fps);
+    void run(MovieWriter::Format f, QString path, int fps, bool live);
 
     int m_w = 0, m_h = 0;
     std::thread m_thread;
@@ -50,6 +54,6 @@ private:
     std::deque<Item> m_queue;
     bool m_finishing = false, m_stop = false, m_failed = false, m_done = false;
     int m_openState = 0;   // 0 opening, 1 open, -1 failed
-    int m_written = 0;
+    int m_written = 0, m_skipped = 0;
     QString m_error;
 };

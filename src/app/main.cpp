@@ -91,7 +91,7 @@ int renderFile(const QString& locationPath, const QString& out, const QString& s
         say(QStringLiteral("The picture couldn't be rendered: %1").arg(err));
         return 4;
     }
-    if (!img.save(out)) {
+    if (!MovieWriter::savePicture(img, out)) {
         say(QStringLiteral("Couldn't save %1.").arg(out));
         return 5;
     }

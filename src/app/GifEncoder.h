@@ -3,10 +3,13 @@
 #pragma once
 
 #include <QByteArray>
+#include <QFuture>
 #include <QImage>
 #include <QIODevice>
+#include <QThreadPool>
 
 #include <array>
+#include <deque>
 #include <vector>
 
 class GifEncoder {
@@ -29,7 +32,16 @@ public:
     // GIF's LZW: the bytes of the compressed stream, split into sub-blocks, ending with the zero block.
     static QByteArray lzw(const std::vector<quint8>& indexes, int minCodeSize);
 
+    ~GifEncoder();
+
 private:
+    // A frame's palette follows from the frame before, so palettes are chosen one after the other; mapping the
+    // pixels and packing them doesn't, so that goes on beside the next frames. The files are the same either way.
+    static QByteArray frameBytes(const QImage& rgb32, const std::vector<Rgb>& palette, int delay, int w, int h);
+    bool writeOne();   // waits for the oldest frame's bytes and writes them
+    QThreadPool m_pool;
+    std::deque<QFuture<QByteArray>> m_waiting;
+
     QIODevice* m_out = nullptr;
     int m_w = 0, m_h = 0, m_fps = 30, m_keepEvery = 1;
     qint64 m_seen = 0;

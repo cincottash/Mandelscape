@@ -1,11 +1,12 @@
 #include "MovieSink.h"
 
-std::unique_ptr<MovieSink> MovieSink::create(MovieWriter::Format f, const QString& path, int w, int h, int fps, QString* error)
+std::unique_ptr<MovieSink> MovieSink::create(MovieWriter::Format f, const QString& path, int w, int h, int fps, QString* error,
+                                             bool live)
 {
     std::unique_ptr<MovieSink> s(new MovieSink);
     s->m_w = w;
     s->m_h = h;
-    s->m_thread = std::thread([p = s.get(), f, path, fps] { p->run(f, path, fps); });
+    s->m_thread = std::thread([p = s.get(), f, path, fps, live] { p->run(f, path, fps, live); });
     std::unique_lock<std::mutex> lock(s->m_mutex);
     s->m_opened.wait(lock, [&] { return s->m_openState != 0; });
     if (s->m_openState < 0) {
@@ -29,10 +30,10 @@ MovieSink::~MovieSink()
     if (m_thread.joinable()) m_thread.join();
 }
 
-void MovieSink::run(MovieWriter::Format f, QString path, int fps)
+void MovieSink::run(MovieWriter::Format f, QString path, int fps, bool live)
 {
     QString err;
-    std::unique_ptr<MovieWriter> writer = MovieWriter::create(f, path, m_w, m_h, fps, &err);
+    std::unique_ptr<MovieWriter> writer = MovieWriter::create(f, path, m_w, m_h, fps, &err, live);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_openState = writer ? 1 : -1;
@@ -107,6 +108,7 @@ bool MovieSink::addOrRepeatLast(const QImage& frame, int repeat, int max)
         if (m_failed || m_stop) return false;
         if (int(m_queue.size()) > max && !m_queue.empty()) {
             m_queue.back().repeat += repeat;
+            ++m_skipped;
             return true;
         }
         m_queue.push_back({frame, repeat});
@@ -125,6 +127,18 @@ int MovieSink::pending() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return int(m_queue.size());
+}
+
+bool MovieSink::failed() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_failed;
+}
+
+int MovieSink::picturesSkipped() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_skipped;
 }
 
 int MovieSink::framesWritten() const

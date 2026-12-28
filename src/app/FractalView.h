@@ -88,7 +88,11 @@ public:
     double liveRecordingSeconds() const;
     int liveRecordingFrames() const;
     // Ends it; true when the movie is complete (else `error` says why).
-    bool stopLiveRecording(QString* error);
+    // `skipped`: pictures left out because the encoder was behind (the one before stayed longer).
+    bool stopLiveRecording(QString* error, int* skipped = nullptr);
+    // The same without waiting for the file: the caller finishes the sink (which may take seconds), on any thread.
+    std::unique_ptr<MovieSink> endLiveRecording(int* skipped = nullptr);
+    bool liveRecordingFailed() const { return m_rec && m_rec->sink->failed(); }   // the file can't be written on
     // The escape times (mu, -1 inside) of a small render of a view, for matching a loop's colors.
     std::vector<float> probeEscapeTimes(const core::View& v, int w, int h);
     // The newest colors as a picture (for place thumbnails).
@@ -149,6 +153,7 @@ private:
         unsigned pbo[2] = {0, 0};
         int pboW[2] = {0, 0}, pboH[2] = {0, 0};
         int next = 0;                 // the buffer the next capture goes into
+        bool started = false;         // a first picture was captured
         bool pending = false;         // the other buffer holds a capture not yet handed over
         qint64 pendingFrame = 0;      // the movie frame it starts at
         qint64 framesCovered = 0;     // movie frames handed over so far

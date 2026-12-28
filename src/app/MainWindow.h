@@ -9,6 +9,7 @@
 #include "core/Location.h"
 #include "core/Palette.h"
 
+#include <QFutureWatcher>
 #include <QHash>
 #include <QList>
 
@@ -84,6 +85,11 @@ public:
     bool startLiveRecording(const RecordSettings& s, const QString& path, QString* error);
     bool stopLiveRecording(QString* error = nullptr);
     bool liveRecording() const;
+    // The same, with the file finished in the background (the encoder may have seconds of work left): the window
+    // stays usable, the status says that the movie is being saved, and the log when it is. `failed` gets the reason.
+    void stopLiveRecordingInBackground(const std::function<void(const QString&)>& failed = {});
+    bool savingMovie() const { return m_saving != nullptr; }
+    void waitForSavedMovie();
     void setAnimationPaused(bool on);
     // Settings history (colors and formula): every change can be undone and redone.
     void undo();
@@ -302,6 +308,11 @@ private:
     QPushButton* m_autoBtn = nullptr;
     QPushButton* m_recordBtn = nullptr;   // Record Zoom…, or Stop Recording while the window is recorded live
     QAction* m_recordAct = nullptr;       // the same in the Explore menu
+    struct SavedMovie { bool ok = false; QString error; };
+    QFutureWatcher<SavedMovie>* m_saving = nullptr;   // a live recording's file being finished
+    std::function<void()> m_movieSaved;   // what follows when it is
+    void recordingEnded();                // the button, the menu and the status, back from Stop Recording
+    void reportRecording(const SavedMovie& result, double seconds, int skipped);
     QString m_livePath;                   // the live recording's file (or frames folder)
     MovieWriter::Format m_liveFormat = MovieWriter::Format::Mp4;
     QPushButton* m_stopBtn = nullptr;
