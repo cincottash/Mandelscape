@@ -64,6 +64,9 @@ public:
     void setCardOpen(const QString& name, bool open, bool save = true);
     bool cardOpen(const QString& name) const;
     SliderRow* sliderRow(const QString& key) const { return m_rows.value(key); }
+    // The picture's right-click menu for the point u, v (from -1 to 1 in half heights from the middle) whose
+    // coordinates are re, im. A function of its own, so tests and screenshots need no open menu.
+    void fillViewMenu(QMenu* menu, double u, double v, const QString& re, const QString& im);
     QString statusText() const;
     void refreshStatus() { updateStatus(); }   // the header and status line, now (screenshots and tests)
     // What the dialogs do once answered (tests call these directly; they never open a window).
@@ -183,6 +186,7 @@ private:
 
     void savePicture();
     void recordZoom();
+    void openRecordZoom(const core::View* clicked);   // `clicked`: the end offered first (a right-click), or null
     void saveLocation();
     void openLocation();
     void copyLocation();
@@ -277,6 +281,8 @@ private:
     QComboBox* m_scale = nullptr;
     QLabel* m_paletteLabel = nullptr;
     QLabel* m_scaleLabel = nullptr;
+    QComboBox* m_fine = nullptr;
+    QLabel* m_fineLabel = nullptr;
     ColorButton* m_moireTint = nullptr;
     QLabel* m_moireTintLabel = nullptr;
     QComboBox* m_trapShape = nullptr;
@@ -308,7 +314,7 @@ private:
     QPushButton* m_forwardBtn = nullptr;
     QFrame* m_bottomBar = nullptr;
     QPushButton* m_autoBtn = nullptr;
-    QPushButton* m_recordBtn = nullptr;   // Record Zoom…, or Stop Recording while the window is recorded live
+    QPushButton* m_recordBtn = nullptr;   // Record Zoom, or Stop Recording while the window is recorded live
     QAction* m_recordAct = nullptr;       // the same in the Explore menu
     struct SavedMovie { bool ok = false; QString error; };
     QFutureWatcher<SavedMovie>* m_saving = nullptr;   // a live recording's file being finished

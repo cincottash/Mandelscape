@@ -12,6 +12,7 @@
 
 #include "core/Tr.h"
 
+#include "core/Flight.h"
 #include "core/Minibrot.h"
 #include "core/Palette.h"
 #include "core/RandomScene.h"
@@ -232,10 +233,10 @@ void MainWindow::buildMenus()
 {
     QMenuBar* bar = menuBar();
     QMenu* file = bar->addMenu(T("&File"));
-    file->addAction(T("Open Location…"), QKeySequence::Open, this, &MainWindow::openLocation);
-    file->addAction(T("Save Location…"), QKeySequence::Save, this, &MainWindow::saveLocation);
-    file->addAction(T("Save Picture…"), QKeySequence(QStringLiteral("Ctrl+Shift+S")), this, &MainWindow::savePicture);
-    file->addAction(T("Save to Gallery…"), QKeySequence(QStringLiteral("Ctrl+G")), this, &MainWindow::saveToGallery);
+    file->addAction(T("Open Location"), QKeySequence::Open, this, &MainWindow::openLocation);
+    file->addAction(T("Save Location"), QKeySequence::Save, this, &MainWindow::saveLocation);
+    file->addAction(T("Save Picture"), QKeySequence(QStringLiteral("Ctrl+Shift+S")), this, &MainWindow::savePicture);
+    file->addAction(T("Save to Gallery"), QKeySequence(QStringLiteral("Ctrl+G")), this, &MainWindow::saveToGallery);
     file->addSeparator();
     file->addAction(T("Copy Location"), QKeySequence(QStringLiteral("Ctrl+Shift+C")), this, &MainWindow::copyLocation);
     file->addAction(T("Paste Location"), QKeySequence(QStringLiteral("Ctrl+Shift+V")), this, &MainWindow::pasteLocation);
@@ -252,7 +253,7 @@ void MainWindow::buildMenus()
         languageGroup->addAction(a);
         connect(a, &QAction::triggered, this, [this, code = c.code] { chooseLanguage(code); });
     }
-    settings->addAction(T("Change App Data Folder…"), this, [this] {
+    settings->addAction(T("Change App Data Folder"), this, [this] {
         QString msg;
         if (appdata::change(this, &msg)) {
             log(msg);
@@ -264,7 +265,7 @@ void MainWindow::buildMenus()
             log(msg);
         }
     });
-    settings->addAction(T("Reset Settings to Defaults…"), this, [this] {
+    settings->addAction(T("Reset Settings to Defaults"), this, [this] {
         if (m_interactive && QMessageBox::question(this, T("Reset Settings"),
                                                    T("Put every setting back to its default? Saved places and the language are kept."),
                                                    QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes)
@@ -312,7 +313,7 @@ void MainWindow::buildMenus()
     });
     explore->addSeparator();
     m_galleryMenu = explore->addMenu(T("Gallery"));   // filled by rebuildGalleryMenu()
-    explore->addAction(T("Add to Places…"), QKeySequence(QStringLiteral("Ctrl+D")), this, &MainWindow::addPlace);
+    explore->addAction(T("Add to Places"), QKeySequence(QStringLiteral("Ctrl+D")), this, &MainWindow::addPlace);
     explore->addAction(T("Randomize Everything"), QKeySequence(QStringLiteral("Ctrl+R")), this, &MainWindow::randomizeEverything);
     explore->addAction(T("Randomize Colors"), QKeySequence(QStringLiteral("Ctrl+Shift+R")), this, &MainWindow::randomizeColors);
     explore->addSeparator();
@@ -337,7 +338,7 @@ void MainWindow::buildMenus()
         apGroup->addAction(a);
         connect(a, &QAction::triggered, this, [this, f = f] { m_view->setAutopilotSpeed(f); });
     }
-    m_recordAct = explore->addAction(T("Record Zoom…"), QKeySequence(QStringLiteral("Ctrl+M")), this, &MainWindow::recordZoom);
+    m_recordAct = explore->addAction(T("Record Zoom"), QKeySequence(QStringLiteral("Ctrl+M")), this, &MainWindow::recordZoom);
     connect(explore, &QMenu::aboutToShow, this, [this] {
         m_backAct->setEnabled(m_historyPos > 0);
         m_forwardAct->setEnabled(m_historyPos >= 0 && m_historyPos < int(m_history.size()) - 1);
@@ -371,7 +372,7 @@ void MainWindow::buildMenus()
         saveSettingsSoon();
     });
     edit->addSeparator();
-    edit->addAction(T("Edit Palette…"), this, &MainWindow::editPalette);
+    edit->addAction(T("Edit Palette"), this, &MainWindow::editPalette);
     QAction* delPalette = edit->addAction(T("Delete This Palette"), this, [this] {
         const QString name = m_colors.palette;
         if (m_interactive
@@ -1010,7 +1011,7 @@ void MainWindow::fitMinimumSize()
             b->setText(now);
             return most - w;
         };
-        int bar = more(m_recordBtn, {T("Record Zoom…"), T("■ Stop Recording")})
+        int bar = more(m_recordBtn, {T("Record Zoom"), T("■ Stop Recording")})
             + more(m_autoBtn, {T("Autopilot ▶"), T("▶ Resume"), T("❚❚ Pause")});
         if (m_stopBtn->isHidden()) bar += m_stopBtn->sizeHint().width() + std::max(0, static_cast<QHBoxLayout*>(m_bottomBar->layout())->spacing());
         minW = std::max(minW, bar + m_bottomBar->sizeHint().width());
@@ -1251,7 +1252,7 @@ QWidget* MainWindow::buildColorCard()
     auto* palRow = new QHBoxLayout;
     palRow->setSpacing(6);
     palRow->addWidget(m_palette, 1);
-    m_paletteEdit = linkButton(T("Edit…"));
+    m_paletteEdit = linkButton(T("Edit"));
     m_paletteEdit->setProperty("testId", QStringLiteral("editPalette"));
     m_paletteEdit->setToolTip(T("Change this palette's colors, or start a palette of your own from it."));
     connect(m_paletteEdit, &QToolButton::clicked, this, &MainWindow::editPalette);
@@ -1265,6 +1266,14 @@ QWidget* MainWindow::buildColorCard()
     m_scale->setToolTip(T("How the escape time maps to colors. Linear keeps bands even at any depth; "
                           "Logarithmic spreads the first bands out when zoomed far out."));
     grid->addWidget(m_scale, r++, 1);
+    m_fineLabel = new QLabel(T("Fine Detail"));
+    grid->addWidget(m_fineLabel, r, 0);
+    m_fine = new QComboBox;
+    m_fine->addItems(core::fineDetailNames());
+    m_fine->setProperty("testId", QStringLiteral("fineDetail"));
+    m_fine->setToolTip(T("Where the color bands are finer than a pixel they average to one flat color. Fine and wide "
+                         "bands slow down there until they show; dark lines also draw the thin filaments darker."));
+    grid->addWidget(m_fine, r++, 1);
     m_moireTintLabel = new QLabel(T("Tint"));
     grid->addWidget(m_moireTintLabel, r, 0);
     m_moireTint = new ColorButton(T("Fabric Tint"));
@@ -1310,6 +1319,11 @@ QWidget* MainWindow::buildColorCard()
         m_colors.colorScale = i;
         colorsEdited();
     });
+    connect(m_fine, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (m_syncing) return;
+        m_colors.fineDetail = i;
+        colorsEdited();
+    });
     connect(m_moireTint, &ColorButton::colorChanged, this, [this](const QColor& c) {
         m_colors.moireTint = c;
         colorsEdited();
@@ -1337,7 +1351,7 @@ void MainWindow::buildUi()
     m_notKept = linkButton(T("Settings Not Kept"));
     m_notKept->setToolTip(T("This run keeps no settings: they are deleted when the app closes. Click to choose a folder."));
     m_notKept->setVisible(appdata::isTemporary());
-    connect(m_notKept, &QToolButton::clicked, this, [this] { trigger(T("Change App Data Folder…")); });
+    connect(m_notKept, &QToolButton::clicked, this, [this] { trigger(T("Change App Data Folder")); });
     hl->addWidget(m_notKept);
     // Lock Cards in plain sight (also in the View menu): the cards can't be dragged while it is on.
     m_lockCardsBox = new QCheckBox(T("Lock Cards"));
@@ -1534,7 +1548,7 @@ void MainWindow::buildUi()
         m_galleryList->setContextMenuPolicy(Qt::CustomContextMenu);
         b->addWidget(m_galleryList);
         auto* row = new QHBoxLayout;
-        auto* saveBtn = new QPushButton(T("Save to Gallery…"));
+        auto* saveBtn = new QPushButton(T("Save to Gallery"));
         saveBtn->setProperty("testId", QStringLiteral("saveToGallery"));
         saveBtn->setToolTip(T("Keeps the picture on screen in the Gallery: the spot, the fractal, the colors "
                               "and the effects (Ctrl+G)."));
@@ -1552,13 +1566,13 @@ void MainWindow::buildUi()
                 m_galleryList->setCurrentItem(it);
                 menu.addAction(T("Show", "verb"), this, [this, i] { showGalleryItem(i); });
                 if (galleryItemIsMine(i)) {
-                    menu.addAction(T("Rename…"), this, [this, i] {
+                    menu.addAction(T("Rename"), this, [this, i] {
                         bool ok = false;
                         const QString name = QInputDialog::getText(this, T("Rename Picture"), T("Name"),
                                                                    QLineEdit::Normal, m_gallery[i].name, &ok).trimmed();
                         if (ok) renameGalleryItem(i, name);
                     });
-                    menu.addAction(T("Remove…"), this, [this, i] {
+                    menu.addAction(T("Remove"), this, [this, i] {
                         if (QMessageBox::question(this, T("Remove Picture"),
                                                   T("Remove \"%1\" from the Gallery?").arg(m_gallery[i].name),
                                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes)
@@ -1568,7 +1582,7 @@ void MainWindow::buildUi()
                 }
                 menu.addSeparator();
             }
-            menu.addAction(T("Save to Gallery…"), this, &MainWindow::saveToGallery);
+            menu.addAction(T("Save to Gallery"), this, &MainWindow::saveToGallery);
             menu.exec(m_galleryList->viewport()->mapToGlobal(p));
         });
     }
@@ -1649,10 +1663,10 @@ void MainWindow::buildUi()
     bottom->setObjectName(QStringLiteral("bottomBar"));
     auto* bb = new QHBoxLayout(bottom);
     bb->setContentsMargins(16, 10, 16, 10);
-    auto* save = new QPushButton(T("Save Picture…"));
+    auto* save = new QPushButton(T("Save Picture"));
     save->setProperty("testId", QStringLiteral("savePicture"));
     connect(save, &QPushButton::clicked, this, &MainWindow::savePicture);
-    auto* toGallery = new QPushButton(T("Save to Gallery…"));
+    auto* toGallery = new QPushButton(T("Save to Gallery"));
     toGallery->setProperty("testId", QStringLiteral("saveToGalleryBar"));
     toGallery->setToolTip(T("Keeps this picture in the Gallery, colors and effects included, to come back to "
                             "with one click (Ctrl+G)."));
@@ -1683,7 +1697,7 @@ void MainWindow::buildUi()
     auto* reset = new QPushButton(T("Reset View"));
     reset->setProperty("testId", QStringLiteral("resetView"));
     reset->setToolTip(T("Zoom all the way out (Home)."));
-    auto* record = new QPushButton(T("Record Zoom…"));
+    auto* record = new QPushButton(T("Record Zoom"));
     m_recordBtn = record;
     record->setProperty("testId", QStringLiteral("recordZoom"));
     record->setToolTip(T("Makes a movie of a zoom into this view or a seamless loop, or records the window live, "
@@ -1735,8 +1749,8 @@ void MainWindow::buildPlaces(QVBoxLayout* body)
     row->addWidget(m_places, 1);
     auto* buttons = new QVBoxLayout;
     m_goPlace = new QPushButton(T("Go To"));
-    auto* add = new QPushButton(T("Add…"));
-    m_renamePlace = new QPushButton(T("Rename…"));
+    auto* add = new QPushButton(T("Add"));
+    m_renamePlace = new QPushButton(T("Rename"));
     m_removePlace = new QPushButton(T("Remove"));
     m_goPlace->setProperty("testId", QStringLiteral("goPlace"));
     add->setProperty("testId", QStringLiteral("addPlace"));
@@ -1760,7 +1774,7 @@ void MainWindow::buildPlaces(QVBoxLayout* body)
         m_places->setCurrentItem(it);
         QMenu menu;
         menu.addAction(T("Go To"), this, [this] { goToPlace(m_places->currentRow()); });
-        QAction* rn = menu.addAction(T("Rename…"), this, &MainWindow::renamePlace);
+        QAction* rn = menu.addAction(T("Rename"), this, &MainWindow::renamePlace);
         QAction* rm = menu.addAction(T("Remove"), this, &MainWindow::removePlace);
         rn->setEnabled(m_renamePlace->isEnabled());
         rm->setEnabled(m_removePlace->isEnabled());
@@ -1793,6 +1807,7 @@ void MainWindow::syncControls()
     m_style->setCurrentIndex(m_colors.style);
     m_palette->setCurrentIndex(std::max(0, m_palette->findData(m_colors.palette)));
     m_scale->setCurrentIndex(m_colors.colorScale);
+    m_fine->setCurrentIndex(m_colors.fineDetail);
     m_moireTint->setColor(m_colors.moireTint);
     m_trapShape->setCurrentIndex(m_colors.trapShape);
     m_edgeColor->setColor(m_colors.edgeColor);
@@ -1825,9 +1840,11 @@ void MainWindow::updateStyleVisibility()
     m_palette->setVisible(usesPalette);
     m_paletteLabel->setVisible(usesPalette);
     m_paletteEdit->setVisible(usesPalette);
-    const bool usesScale = st == int(core::ColorStyle::Gradient) || st == int(core::ColorStyle::SineWaves);
+    const bool usesScale = m_colors.followsEscapeTime();
     m_scale->setVisible(usesScale);
     m_scaleLabel->setVisible(usesScale);
+    m_fine->setVisible(usesScale);
+    m_fineLabel->setVisible(usesScale);
     const bool moire = st == int(core::ColorStyle::Moire);
     m_moireTint->setVisible(moire);
     m_moireTintLabel->setVisible(moire);
@@ -1932,6 +1949,7 @@ void MainWindow::resetCard(const QString& title)
             m_colors.trapShape = dc.trapShape;
             m_colors.palette = dc.palette;
             m_colors.colorScale = dc.colorScale;
+            m_colors.fineDetail = dc.fineDetail;
             m_colors.moireTint = dc.moireTint;
             updateStyleVisibility();
         } else if (title == QLatin1String("EDGES")) {
@@ -2317,8 +2335,24 @@ void MainWindow::showViewMenu(const QPoint& global, const QString& re, const QSt
     const double hh = std::max(1, m_view->height()) / 2.0;
     const double u = (p.x() - m_view->width() / 2.0) / hh, v = -(p.y() - hh) / hh;
     QMenu menu(this);
+    fillViewMenu(&menu, u, v, re, im);
+    menu.exec(global);
+}
+
+void MainWindow::fillViewMenu(QMenu* into, double u, double v, const QString& re, const QString& im)
+{
+    QMenu& menu = *into;
+    menu.setToolTipsVisible(true);
     menu.addAction(T("Zoom In Here"), this, [this, u, v] { m_view->zoomAnimated(4.0, u, v); });
     menu.addAction(T("Center Here"), this, [this, u, v] { m_view->panAnimated(u, v); });
+    menu.addSeparator();
+    core::View here = m_view->view();
+    m_view->view().pointAt(u, v, &here.cx, &here.cy);   // the point clicked in the middle, at this zoom
+    QAction* record = menu.addAction(T("Record Zoom to Here"), this, [this, here] { openRecordZoom(&here); });
+    record->setToolTip(liveRecording() ? T("Stop the live recording first.")
+                       : savingMovie() ? T("The last movie is still being saved.")
+                                       : T("Makes a movie from the whole set to this point, at the zoom on screen."));
+    record->setEnabled(m_view->gpuReady() && !liveRecording() && !savingMovie());
     menu.addSeparator();
     if (!m_fractal.julia()) {
         menu.addAction(T("Julia Set Here"), this, [this, re, im] { switchToJulia(re, im); });
@@ -2334,9 +2368,8 @@ void MainWindow::showViewMenu(const QPoint& global, const QString& re, const QSt
         QApplication::clipboard()->setText(re + QStringLiteral(" ") + im);
         log(T("Copied the point %1, %2.").arg(re.left(40), im.left(40)));
     });
-    menu.addAction(T("Save to Gallery…"), this, &MainWindow::saveToGallery);
-    menu.addAction(T("Add to Places…"), this, &MainWindow::addPlace);
-    menu.exec(global);
+    menu.addAction(T("Save to Gallery"), this, &MainWindow::saveToGallery);
+    menu.addAction(T("Add to Places"), this, &MainWindow::addPlace);
 }
 
 // ------------------------------------------------------------------------------------------------ pictures
@@ -2384,7 +2417,7 @@ void MainWindow::savePicture()
     note->setWordWrap(true);
     form->addRow(note);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setText(T("Save…"));
+    buttons->button(QDialogButtonBox::Ok)->setText(T("Save"));
     form->addRow(buttons);
     auto applyPreset = [&](int i) {
         const bool custom = presets[i].second.isEmpty();
@@ -2407,7 +2440,7 @@ void MainWindow::savePicture()
                                                    T("PNG Pictures (*.png);;JPEG Pictures (*.jpg)"), nullptr,
                                                    filedialogs::options());
     if (f.isEmpty()) return;
-    QProgressDialog progress(T("Rendering %1 × %2…").arg(w).arg(h), T("Cancel"), 0, 1000, this);
+    QProgressDialog progress(T("Rendering %1 × %2").arg(w).arg(h), T("Cancel"), 0, 1000, this);
     progress.setWindowTitle(T("Save Picture"));
     progress.setWindowModality(Qt::WindowModal);
     progress.setMinimumDuration(300);
@@ -2467,7 +2500,9 @@ void MainWindow::setAutopilot(bool on)
     if (on && !m_view->autopilot() && !m_view->gpuReady()) log(T("The autopilot needs the graphics card renderer."));
 }
 
-void MainWindow::recordZoom()
+void MainWindow::recordZoom() { openRecordZoom(nullptr); }
+
+void MainWindow::openRecordZoom(const core::View* clicked)
 {
     if (liveRecording()) {   // the same button and shortcut stop a live recording
         stopLiveRecordingInBackground([this](const QString& why) {
@@ -2482,36 +2517,24 @@ void MainWindow::recordZoom()
         : !m_fractal.classic() ? T("Loops need the classic formula: the search for a mini copy is written for it.")
                                : T("Loops need power 2: the deep zoom into a mini copy only works there.");
     RecordDialog d(m_view->view(), canLoop, why, m_view->size() * m_view->devicePixelRatioF(), this);
+    d.setLimits(m_view->minimumScale(), !m_fractal.buddhabrot());
+    d.setFolder(m_s.lastFolder);
+    if (!m_s.recording.isEmpty()) d.setChoices(m_s.recording);
+    if (clicked) d.zoomTo(*clicked);
     if (d.exec() != QDialog::Accepted) return;
     RecordSettings s = d.settings();
     if (!s.live) setAutopilot(false);   // a computed movie holds the graphics card; a live one may record the flight
     if (!s.loop) s.from = m_fractal.home();
-    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
-    QString path;
-    if (s.format == MovieWriter::Format::PngFrames) {
-        const QString dir = QFileDialog::getExistingDirectory(this, T("Choose a Folder for the Frames"), m_s.lastFolder,
-                                                              filedialogs::options());
-        if (dir.isEmpty()) return;
-        path = QDir(dir).filePath(QStringLiteral("zoom-%1").arg(stamp));
-        m_s.lastFolder = dir;
-    } else {
-        const QString ext = MovieWriter::extension(s.format);
-        const QString filter = s.format == MovieWriter::Format::Mp4   ? T("MP4 Videos (*.mp4)")
-                               : s.format == MovieWriter::Format::Gif ? T("Animated GIF (*.gif)")
-                                                                      : T("Animated WebP (*.webp)");
-        path = QFileDialog::getSaveFileName(this, T("Save Zoom Movie"),
-                                            QDir(m_s.lastFolder).filePath(QStringLiteral("zoom-%1%2").arg(stamp, ext)), filter,
-                                            nullptr, filedialogs::options());
-        if (path.isEmpty()) return;
-        if (!path.endsWith(ext, Qt::CaseInsensitive)) path += ext;
-        m_s.lastFolder = QFileInfo(path).absolutePath();
-    }
+    const QString path = s.path;
+    m_s.lastFolder = d.folder();
+    if (!s.live) m_s.recording = d.choices();   // (a live one has its own sizes)
+    saveSettingsSoon();
     if (s.live) {
         QString err;
         if (!startLiveRecording(s, path, &err)) QMessageBox::warning(this, T("Couldn't Record the Zoom"), err);
         return;
     }
-    QProgressDialog progress(T("Rendering the zoom…"), T("Cancel"), 0, 1000, this);
+    QProgressDialog progress(T("Rendering the zoom"), T("Cancel"), 0, 1000, this);
     progress.setWindowTitle(T("Record Zoom"));
     progress.setWindowModality(Qt::WindowModal);
     progress.setMinimumDuration(0);
@@ -2646,8 +2669,8 @@ void MainWindow::recordingEnded()
     m_recordBtn->setEnabled(!saving);
     m_recordAct->setEnabled(!saving);
     if (saving) m_statusTimer.start();
-    m_recordBtn->setText(T("Record Zoom…"));
-    m_recordAct->setText(T("Record Zoom…"));
+    m_recordBtn->setText(T("Record Zoom"));
+    m_recordAct->setText(T("Record Zoom"));
     m_recordBtn->setToolTip(T("Makes a movie of a zoom into this view or a seamless loop, or records the window "
                               "live, the autopilot's flight included (Ctrl+M)."));
     updateStatus();
@@ -2689,10 +2712,8 @@ bool MainWindow::recordZoomTo(const RecordSettings& s, const QString& path, QStr
     // A loop renders a few frames past its end and blends them into its first ones, so the wrap can't be seen.
     const int k = s.loop ? std::clamp(int(std::lround(s.crossfadeSeconds * s.fps)), 1, std::max(1, n / 3)) : 0;
     const int total = n + k;
-    auto viewAt = [&](int i) {
-        const double tt = s.loop ? double(i) / n : (n > 1 ? double(i) / (n - 1) : 1.0);
-        return core::zoomPathAt(s.from, s.to, tt);
-    };
+    core::Flight flight = core::Flight::straight(s.from, s.to, n, s.fps);   // (a loop's path is its own)
+    auto viewAt = [&](int i) { return s.loop ? core::zoomPathAt(s.from, s.to, double(i) / n) : flight.at(i); };
     const core::View deepest = viewAt(n - 1 + k);
     if (!m_view->beginMovie(deepest, s.size.width(), s.size.height())) {
         m_view->endMovie();
@@ -2723,16 +2744,29 @@ bool MainWindow::recordZoomTo(const RecordSettings& s, const QString& path, QStr
         if (c.colorScale == 0) {           // linear: mu * D / 24 + O
             c.density = m_colors.density * std::pow(loopP, -tt);
             c.offset = m_colors.offset - tt * loopB * m_colors.density / (24.0 * loopP);
+            c.bandOrigin = m_colors.offset - c.offset;
         } else if (c.colorScale == 1) {    // square root
             c.density = m_colors.density * std::pow(loopP, -0.5 * tt);
         } else {                           // logarithmic: a shift
             c.offset = m_colors.offset - tt * 0.5 * m_colors.density * std::log2(loopP);
+            c.bandOrigin = m_colors.offset - c.offset;
         }
         c.offset -= std::floor(c.offset);
         return c;
     };
     int done = 0;
     bool cancelled = false;
+    if (!s.loop && s.autopilot && !m_fractal.buddhabrot()) {
+        // The autopilot looks at small pictures of the way before the first frame is made.
+        flight = core::Flight::autopilot(s.from, s.to, n, s.fps, double(s.size.width()) / s.size.height(),
+                                         [&](const core::View& v, int w, int h) {
+            if (cancelled || (progress && !progress(0, total))) {
+                cancelled = true;
+                return std::vector<float>();
+            }
+            return m_view->probeEscapeTimes(v, w, h);
+        });
+    }
     auto frame = [&](int i, QImage* out) {
         QString e;
         m_view->setColors(colorsAt(s.loop ? double(i) / n : 0.0));
@@ -2753,7 +2787,7 @@ bool MainWindow::recordZoomTo(const RecordSettings& s, const QString& path, QStr
         }
         return true;
     };
-    bool ok = true;
+    bool ok = !cancelled;
     QList<QImage> tail;
     for (int i = 0; i < k && ok; ++i) {
         QImage img;

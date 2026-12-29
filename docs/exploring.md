@@ -64,10 +64,10 @@ film grain or a sphere. Keep pressing either for new ones; Undo and Back return 
 The **Gallery** (also Explore > Gallery) holds whole pictures: a spot together with its own colors and effects. It
 comes with 18 famous fractals in calm, glowing colors: the Nebulabrot and the Buddhabrot, Seahorse, Elephant and
 Scepter Valley, the Triple Spiral, the Burning Ship, the Tricorn, the Douady Rabbit and other Julia sets, and spirals a
-trillion and 10³⁰ times in. **Save to Gallery…** (Ctrl+G) keeps the picture on screen there, first in the list;
+trillion and 10³⁰ times in. **Save to Gallery** (Ctrl+G) keeps the picture on screen there, first in the list;
 right-click it to rename or remove it.
 
-**Places** holds just spots to explore: opening one keeps the colors you're using. Add… saves the spot on screen.
+**Places** holds just spots to explore: opening one keeps the colors you're using. **Add** saves the spot on screen.
 
 ## Arranging the cards
 

@@ -43,6 +43,7 @@ struct Settings {
 
     // Files
     QString lastFolder;
+    QJsonObject recording;            // Record Zoom's format, size and quality, as chosen last (RecordDialog::choices)
 
     // The user's own palettes: [{"name": ..., "stops": [[position, "#RRGGBB"], ...]}, ...]
     QJsonArray customPalettes;

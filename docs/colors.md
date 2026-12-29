@@ -21,12 +21,13 @@ Colors change instantly: only the fractal's shape takes rendering. Every change 
 
 ## Calm in busy places
 
-Where the color bands get finer than a pixel, each pixel shows their average instead of a random one of them, so busy
-areas stay calm instead of turning to static that shimmers as the view moves.
+Where the color bands would be finer than a pixel, they slow down until they can be seen, so the finest detail keeps its
+colors without turning to static that shimmers as the view moves. **Fine Detail** in the Color card chooses how: Fine
+Bands, Wide Bands (the standard), Wide Bands With Dark Lines, or Averaged, one even color.
 
 ## The palette editor
 
-**Edit…** beside the palette (or Edit > Edit Palette…) opens the palette editor: drag the color stops along the
+**Edit** beside the palette (or Edit > Edit Palette) opens the palette editor: drag the color stops along the
 gradient, double-click to add one, Delete to remove it. The picture follows every change. Your palettes are kept with
 your settings, and a saved location carries its palette along.
 

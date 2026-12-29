@@ -1689,7 +1689,12 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
 
     // Large pictures are drawn in pieces, so the graphics card's memory is never the limit. A kept raw frame is one
     // piece (renderRaw checked its size).
-    const int piece = keep ? std::max(w, h) : std::max(64, int(std::sqrt(double(kMaxRawPixels)) / ss));
+    // A pixel of the fine detail looks a few pixels around itself, so the pieces overlap by that much: no seams.
+    int piece = keep ? std::max(w, h) : std::max(64, int(std::sqrt(double(kMaxRawPixels)) / ss));
+    const bool overlap = !keep && (w > piece || h > piece) && m_colors.followsEscapeTime()
+        && m_colors.fineDetail != int(core::FineDetail::Averaged);
+    const int overlapPx = overlap ? GpuEngine::bandReach(h) : 0;
+    piece = std::max(64, piece - 2 * overlapPx);
     QImage out(keep ? 1 : w, keep ? 1 : h, QImage::Format_RGB32);
     out.fill(Qt::black);
     QPainter painter(&out);
@@ -1698,9 +1703,11 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
     long long donePixels = 0;
     bool cancelled = false;
     const double fullHalfH = h / 2.0;
-    for (int y0 = 0; y0 < h && !cancelled; y0 += piece) {
-        for (int x0 = 0; x0 < w && !cancelled; x0 += piece) {
-            const int pw = std::min(piece, w - x0), ph = std::min(piece, h - y0);
+    for (int yPiece = 0; yPiece < h && !cancelled; yPiece += piece) {
+        for (int xPiece = 0; xPiece < w && !cancelled; xPiece += piece) {
+            const QRect mine = QRect(xPiece, yPiece, piece, piece) & QRect(0, 0, w, h);
+            const QRect drawn = mine.adjusted(-overlapPx, -overlapPx, overlapPx, overlapPx) & QRect(0, 0, w, h);
+            const int x0 = drawn.x(), y0 = drawn.y(), pw = drawn.width(), ph = drawn.height();
             // This piece's own view: the same pixel size, centered on the piece.
             core::View pv = v;
             const double cxPx = x0 + pw / 2.0, cyPx = y0 + ph / 2.0;
@@ -1710,7 +1717,7 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
                 const PassParams p = passParams(pv, pw, ph, ss, maxIt);
                 m_gpu.startPass(frame, p);
                 while (!m_gpu.continuePass(frame, kExportSliceMs)) {
-                    const double done = (double(donePixels) + m_gpu.passProgress() * pw * ph) / double(totalPixels);
+                    const double done = (double(donePixels) + m_gpu.passProgress() * mine.width() * mine.height()) / double(totalPixels);
                     if (progress && !progress(done)) {
                         cancelled = true;
                         break;
@@ -1743,8 +1750,8 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
                 continue;
             }
             m_gpu.colorize(frame, m_colors, m_time, target, QSize(w, h), QPoint(x0, y0));
-            painter.drawImage(x0, y0, m_gpu.readTarget(target));
-            donePixels += qint64(pw) * ph;
+            painter.drawImage(mine.topLeft(), m_gpu.readTarget(target), mine.translated(-drawn.topLeft()));
+            donePixels += qint64(mine.width()) * mine.height();
             if (progress && !progress(double(donePixels) / double(totalPixels))) cancelled = true;
         }
     }

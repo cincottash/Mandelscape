@@ -220,6 +220,8 @@ void GpuEngine::release()
         if (m_bloomTex[i]) { glDeleteTextures(1, &m_bloomTex[i]); m_bloomTex[i] = 0; }
     }
     m_bloomW = m_bloomH = 0;
+    freeWidthMap();
+    m_widthW = m_widthH = 0;
     if (m_progBoxes) { glDeleteProgram(m_progBoxes); m_progBoxes = 0; }
     for (unsigned* b : {&m_refF, &m_refX, &m_blaF, &m_blaX, &m_stats, &m_list[0], &m_list[1], &m_blocks})
         if (*b) { glDeleteBuffers(1, b); *b = 0; }
@@ -1038,6 +1040,36 @@ void GpuEngine::freeTarget(ColorTarget& t)
     t.valid = false;
 }
 
+void GpuEngine::ensureWidthMap(int w, int h)
+{
+    if (m_widthTex[0] && m_widthW >= w && m_widthH >= h) return;
+    freeWidthMap();
+    m_widthW = std::max(w, m_widthW);
+    m_widthH = std::max(h, m_widthH);
+    glGenTextures(2, m_widthTex);
+    glGenFramebuffers(2, m_widthFbo);
+    for (int i = 0; i < 2; ++i) {
+        glBindTexture(GL_TEXTURE_2D, m_widthTex[i]);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RG16F, m_widthW, m_widthH);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, m_widthFbo[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_widthTex[i], 0);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void GpuEngine::freeWidthMap()
+{
+    if (m_widthTex[0]) {
+        glDeleteFramebuffers(2, m_widthFbo);
+        glDeleteTextures(2, m_widthTex);
+    }
+    m_widthTex[0] = m_widthTex[1] = m_widthFbo[0] = m_widthFbo[1] = 0;
+}
+
 static QVector3D toVec(const QColor& c) { return QVector3D(float(c.redF()), float(c.greenF()), float(c.blueF())); }
 
 void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double timeSeconds, ColorTarget& target,
@@ -1098,6 +1130,34 @@ void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double
     glUniform1i(loc("uInterior"), c.interiorStyle);
     vec3("uIn1", toVec(c.interiorColor));
     vec3("uIn2", toVec(c.interiorColor2));
+    const bool detail = c.fineDetail != int(core::FineDetail::Averaged) && c.followsEscapeTime();
+    glUniform1i(loc("uDetail"), detail ? c.fineDetail : 0);
+    glUniform1f(loc("uBandOrigin"), float(c.bandOrigin));
+    glUniform1i(loc("uWidths"), 3);
+    glUniform1f(loc("uLogPower"), float(std::log(std::max(2, raw.pass.power))));
+    // A preview's bands are those of the full picture.
+    const int divisor = std::max(1, raw.divisor);
+    glUniform1f(loc("uCoarse"), float(divisor / std::max(1.0, whole.height() * divisor / kBandLines)));
+    glUniform1i(loc("uStride"), bandStride(whole.height()));
+    glUniform1f(loc("uBandWidth"), c.fineDetail == int(core::FineDetail::FineBands) ? 0.25f : 0.09f);
+    if (detail) {
+        // How wide the bands are around each pixel, smoothed: it decides how much they slow down there.
+        glActiveTexture(GL_TEXTURE3);   // (before ensureWidthMap, which binds its new textures)
+        ensureWidthMap(raw.outW, raw.outH);
+        glUniform2i(loc("uMapSize"), raw.outW, raw.outH);
+        glViewport(0, 0, raw.outW, raw.outH);
+        glBindVertexArray(m_vao);
+        for (int stage = 1; stage <= 3; ++stage) {
+            glBindTexture(GL_TEXTURE_2D, m_widthTex[stage == 2 ? 0 : 1]);
+            glBindFramebuffer(GL_FRAMEBUFFER, m_widthFbo[stage == 2 ? 1 : 0]);
+            glUniform1i(loc("uStage"), stage);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        glBindTexture(GL_TEXTURE_2D, m_widthTex[0]);
+        glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
+        glViewport(0, 0, target.w, target.h);
+    }
+    glUniform1i(loc("uStage"), 0);
     glUniform1f(loc("uHue"), float(c.hue * M_PI / 180.0));
     glUniform1f(loc("uSat"), float(c.saturation));
     glUniform1f(loc("uBright"), float(c.brightness));
@@ -1110,7 +1170,7 @@ void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
     glUseProgram(0);
-    for (int unit : {2, 1, 0}) {
+    for (int unit : {3, 2, 1, 0}) {
         glActiveTexture(GLenum(GL_TEXTURE0 + unit));
         glBindTexture(GL_TEXTURE_2D, 0);
     }

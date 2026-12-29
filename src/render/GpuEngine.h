@@ -181,6 +181,12 @@ public:
     // one, instead of freeing and reserving it in the middle of a zoom.
     void keepSpare(int w, int h);
     void freeFrame(RawFrame& f);
+    // A picture with more lines than this has its fine detail's bands as wide as at this size: a 4K or 8K picture looks
+    // like the window's.
+    static constexpr double kBandLines = 1440.0;
+    static int bandStride(int lines) { return std::clamp(int(lines / kBandLines + 0.5), 1, 8); }
+    // How many pixels around itself a pixel's fine detail depends on (for pieces of a picture with so many lines).
+    static int bandReach(int lines) { return 4 * bandStride(lines) + 2 + int(std::max(1.0, lines / kBandLines)); }
     // Colors the raw frame into the target (sized to the frame's out size). `whole` and `origin` place it in a
     // larger picture drawn in pieces (an export), so patterns tied to pixel positions line up; empty = the frame.
     void colorize(const RawFrame& raw, const core::ColorParams& c, double timeSeconds, ColorTarget& target,
@@ -236,6 +242,10 @@ private:
     unsigned m_screenPrevFbo = 0;
     unsigned m_bloomTex[2] = {0, 0}, m_bloomFbo[2] = {0, 0};
     int m_bloomW = 0, m_bloomH = 0;
+    void ensureWidthMap(int w, int h);   // colorize()'s map of the bands' widths, at least this large
+    void freeWidthMap();
+    unsigned m_widthTex[2] = {0, 0}, m_widthFbo[2] = {0, 0};
+    int m_widthW = 0, m_widthH = 0;
 
     bool m_ready = false;
     bool m_paletteFilter = true;

@@ -47,6 +47,7 @@ public:
     bool gpuTried() const { return m_tried; }
     QString gpuError() const { return m_error; }
     QString gpuName() const;
+    core::FloatExp minimumScale() const { return m_core ? m_core->minimumScale() : core::FloatExp(); }
     render::CoreStatus coreStatus() const;
     double framesPerSecond() const { return m_fps; }
     bool busy() const { return m_busy; }
