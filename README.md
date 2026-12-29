@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/readme/banner.webp" alt="Seahorse Valley: a cream-colored spiral like a seahorse's tail, over deep blue and bronze" width="100%">
+  <img src=".github/readme/banner.webp" alt="The Mandelbrot set as a round navy creature with big eyes and a smile, sitting on a hill among spiral plants under a pale blue sky" width="100%">
 </p>
 
 <h1 align="center">Mandelscape</h1>
