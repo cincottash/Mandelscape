@@ -28,7 +28,7 @@ Then it asks where to keep its settings (theme, colors, saved places, the last v
 - Click a picture in the **Gallery** to go there. **Back** returns.
 - Press **Randomize** for a random fractal, spot and colors. Press it again for another.
 - Press **Autopilot** and watch. **Space** pauses it, **Escape** ends it.
-- Found something? **Ctrl+G** keeps it in the Gallery, **Save Picture…** makes a picture file.
+- Found something? **Ctrl+G** keeps it in the Gallery, **Save Picture** makes a picture file.
 
 Next: [Exploring](exploring.md) and [Colors](colors.md).
 

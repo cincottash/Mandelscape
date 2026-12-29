@@ -112,7 +112,7 @@ QString ask(QWidget* parent, const QString& current, bool firstRun)
     lay->addWidget(intro);
     auto* row = new QHBoxLayout;
     auto* path = new QLineEdit(current.isEmpty() || current == kNone ? suggestedFolder() : current);
-    auto* browse = new QPushButton(T("Browse…"));
+    auto* browse = new QPushButton(T("Browse"));
     row->addWidget(path, 1);
     row->addWidget(browse);
     lay->addLayout(row);

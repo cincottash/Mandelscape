@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstring>
 
 namespace render {
 
@@ -220,6 +221,8 @@ void GpuEngine::release()
         if (m_bloomTex[i]) { glDeleteTextures(1, &m_bloomTex[i]); m_bloomTex[i] = 0; }
     }
     m_bloomW = m_bloomH = 0;
+    freeWidthMap();
+    m_widthW = m_widthH = 0;
     if (m_progBoxes) { glDeleteProgram(m_progBoxes); m_progBoxes = 0; }
     for (unsigned* b : {&m_refF, &m_refX, &m_blaF, &m_blaX, &m_stats, &m_list[0], &m_list[1], &m_blocks})
         if (*b) { glDeleteBuffers(1, b); *b = 0; }
@@ -249,22 +252,22 @@ void GpuEngine::uploadReference(const core::RefOrbit& orbit, const core::BlaTabl
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     m_refLen = orbit.length;
     m_refEscaped = orbit.escaped;
-    m_refC = QPointF(orbit.request.x.toDouble(), orbit.request.y.toDouble());
     m_blaOffset = bla.offset;
     m_blaCount = bla.count;
     m_blaLevels = std::min(bla.levels, 32);
 }
 
-void GpuEngine::ensureFrameTextures(RawFrame& f, int w, int h)
+void GpuEngine::ensureFrameTextures(RawFrame& f, int w, int h, bool extras)
 {
-    if (f.tex0 && f.allocW >= w && f.allocH >= h) return;
+    if (f.tex0 && f.allocW >= w && f.allocH >= h && (f.extras || !extras)) return;
     freeFrame(f);
     const int aw = std::max(w, 1), ah = std::max(h, 1);
     unsigned t[2];
     glGenTextures(2, t);
     for (unsigned tex : t) {
+        const bool whole = tex == t[0] || extras;   // (what a shader stores outside a texture is dropped)
         glBindTexture(GL_TEXTURE_2D, tex);
-        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, aw, ah);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, whole ? aw : 1, whole ? ah : 1);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -275,20 +278,31 @@ void GpuEngine::ensureFrameTextures(RawFrame& f, int w, int h)
     f.tex1 = t[1];
     f.allocW = aw;
     f.allocH = ah;
+    f.extras = extras;
 }
 
-bool GpuEngine::resample(const RawFrame& key, const core::View& frameView, int outW, int outH, int ss, RawFrame& out)
+bool GpuEngine::resample(const RawFrame& key, const RawFrame* fine, const core::View& frameView, int outW, int outH, int ss,
+                         RawFrame& out)
 {
     if (!m_ready || !key.tex0 || key.rawW < 2 || key.rawH < 2) return false;
+    if (fine && (!fine->tex0 || fine->rawW < 2 || fine->rawH < 2)) fine = nullptr;
     ss = std::max(1, ss);
     const int rw = std::max(1, outW) * ss, rh = std::max(1, outH) * ss;
-    // Frame view units to keyframe view units: w = s R(a) q + T.
-    const double s = (frameView.scale / key.view.scale).toDouble();
-    const double a = frameView.angle - key.view.angle;
-    const core::ComplexExp off = frameView.centerOffsetFrom(key.view.cx, key.view.cy) * (core::FloatExp(1.0) / key.view.scale);
-    const std::complex<double> d = off.toComplex() * std::polar(1.0, -key.view.angle);
-    if (!std::isfinite(s) || !std::isfinite(d.real()) || !std::isfinite(d.imag())) return false;
-    ensureFrameTextures(out, rw, rh);
+    // Frame view units to a keyframe's view units: w = s R(a) q + T.
+    struct Map { double s = 1, a = 0; std::complex<double> d; };
+    auto mapTo = [&](const RawFrame& k) {
+        Map m;
+        m.s = (frameView.scale / k.view.scale).toDouble();
+        m.a = frameView.angle - k.view.angle;
+        const core::ComplexExp off = frameView.centerOffsetFrom(k.view.cx, k.view.cy) * (core::FloatExp(1.0) / k.view.scale);
+        m.d = off.toComplex() * std::polar(1.0, -k.view.angle);
+        return m;
+    };
+    auto usable = [](const Map& m) { return std::isfinite(m.s) && std::isfinite(m.d.real()) && std::isfinite(m.d.imag()); };
+    const Map whole = mapTo(key), inner = fine ? mapTo(*fine) : Map();
+    if (!usable(whole)) return false;
+    if (fine && !usable(inner)) fine = nullptr;
+    ensureFrameTextures(out, rw, rh, key.extras);
     out.view = frameView;
     out.pass = key.pass;
     out.pass.view = frameView;
@@ -307,24 +321,37 @@ bool GpuEngine::resample(const RawFrame& key, const core::View& frameView, int o
     auto loc = [&](const char* n) { return glGetUniformLocation(m_progResample, n); };
     glBindImageTexture(0, out.tex0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
     glBindImageTexture(1, out.tex1, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, key.tex0);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, key.tex1);
-    glUniform1i(loc("uKey0"), 0);
-    glUniform1i(loc("uKey1"), 1);
-    glUniform2i(loc("uKeySize"), key.rawW, key.rawH);
     glUniform2i(loc("uSize"), rw, rh);
-    glUniform2f(loc("uM"), float(s * std::cos(a)), float(s * std::sin(a)));
-    glUniform2f(loc("uT"), float(d.real()), float(d.imag()));
-    glUniform1f(loc("uDeScale"), float(s * double(key.rawH) / double(rh)));
-    glUniform2f(loc("uNormalRot"), float(std::cos(-a)), float(std::sin(-a)));
-    glDispatchCompute(GLuint((rw + 7) / 8), GLuint((rh + 7) / 8), 1);
+    glUniform1i(loc("uFine"), fine ? 1 : 0);
+    // The finer keyframe takes over within an eighth of its height from its edge: a line there would show.
+    glUniform1f(loc("uBand"), fine ? float(fine->rawH) / 8.0f : 1.0f);
+    for (int i = 0; i < 2; ++i) {
+        const RawFrame& k = i && fine ? *fine : key;
+        const Map& m = i && fine ? inner : whole;
+        auto at = [&](const char* n) { return loc((QByteArray(n) + (i ? "[1]" : "[0]")).constData()); };
+        glActiveTexture(GLenum(GL_TEXTURE0 + 2 * i));
+        glBindTexture(GL_TEXTURE_2D, k.tex0);
+        glActiveTexture(GLenum(GL_TEXTURE1 + 2 * i));
+        glBindTexture(GL_TEXTURE_2D, secondTexture(k));
+        glUniform1i(loc(i ? "uFine0" : "uKey0"), 2 * i);
+        glUniform1i(loc(i ? "uFine1" : "uKey1"), 2 * i + 1);
+        glUniform2i(at("uKeySize"), k.rawW, k.rawH);
+        glUniform2f(at("uM"), float(m.s * std::cos(m.a)), float(m.s * std::sin(m.a)));
+        glUniform2f(at("uT"), float(m.d.real()), float(m.d.imag()));
+        glUniform1f(at("uDeScale"), float(m.s * double(k.rawH) / double(rh)));
+        glUniform2f(at("uNormalRot"), float(std::cos(-m.a)), float(std::sin(-m.a)));
+    }
+    // A very large frame in strips, so that no dispatch comes near the driver's time limit on a slow card.
+    const int strip = std::max(8, int(kStripPixels / rw) / 8 * 8);
+    for (int y = 0; y < rh; y += strip) {
+        glUniform1i(loc("uTop"), y);
+        glDispatchCompute(GLuint((rw + 7) / 8), GLuint((std::min(strip, rh - y) + 7) / 8), 1);
+    }
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    for (int unit : {3, 2, 1, 0}) {
+        glActiveTexture(GLenum(GL_TEXTURE0 + unit));
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
     glUseProgram(0);
     return true;
 }
@@ -549,26 +576,6 @@ void GpuEngine::buddhaColorize(const BuddhaParams& p, const core::ColorParams& c
     target.ss = 1;
 }
 
-bool GpuEngine::keyCovers(const RawFrame& key, const core::View& frameView, int outW, int outH, double minDensity) const
-{
-    if (!key.tex0 || key.rawW < 2) return false;
-    const double s = (frameView.scale / key.view.scale).toDouble();
-    if (!std::isfinite(s) || s <= 0) return false;
-    // Keyframe raw pixels per frame (output) pixel: the frame spans s keyframe heights' worth of the plane.
-    const double density = double(key.rawH) * s / double(outH);
-    if (density < minDensity || density > minDensity * 8.0) return false;
-    const double a = frameView.angle - key.view.angle;
-    const core::ComplexExp off = frameView.centerOffsetFrom(key.view.cx, key.view.cy) * (core::FloatExp(1.0) / key.view.scale);
-    const std::complex<double> d = off.toComplex() * std::polar(1.0, -key.view.angle);
-    const double aspect = double(outW) / double(std::max(outH, 1)), keyAspect = double(key.rawW) / double(key.rawH);
-    for (double cu : {-aspect, aspect})
-        for (double cv : {-1.0, 1.0}) {
-            const std::complex<double> w = s * std::polar(1.0, a) * std::complex<double>(cu, cv) + d;
-            if (std::abs(w.real()) > keyAspect * 0.995 || std::abs(w.imag()) > 0.995) return false;
-        }
-    return true;
-}
-
 void GpuEngine::freeFrame(RawFrame& f)
 {
     if (f.tex0 && QOpenGLContext::currentContext()) {
@@ -592,13 +599,15 @@ void GpuEngine::beginFrame(RawFrame& frame, const PassParams& p)
     frame.rawH = frame.outH * frame.ss;
     frame.complete = false;
     frame.stats = PassStats();
-    frame.gpuMs = 0;
+    frame.gpuMs = frame.serialMs = 0;
     frame.maxIterations = p.maxIterations;
     frame.shifted = false;
     frame.computedPixels = 0;
     frame.rounds = 0;
     frame.worstRoundMs = 0;
-    ensureFrameTextures(frame, frame.rawW, frame.rawH);
+    ensureFrameTextures(frame, frame.rawW, frame.rawH, p.extras);
+    m_reuse = {};
+    if (knownInside(p)) m_known = core::KnownInside(p.view);
 
     const PassStats zero;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_stats);
@@ -666,9 +675,13 @@ qint64 GpuEngine::phasePixels(const QRect& tile, int phase)
     }
 }
 
-void GpuEngine::startPass(RawFrame& frame, const PassParams& p)
+void GpuEngine::startPass(RawFrame& frame, const PassParams& p, const Reuse& reuse)
 {
     beginFrame(frame, p);
+    if (reuse.from && reuse.from->complete && reuse.from->tex0 && (reuse.from->extras || !p.extras)) {
+        const RawFrame& f = *reuse.from;
+        m_reuse = {f.tex0, secondTexture(f), f.rawW, f.rawH, reuse.dx, reuse.dy, reuse.blend && !p.extras};
+    }
     queueTiles({QRect(0, 0, frame.rawW, frame.rawH)});
     frame.computedPixels = m_totalPixels;
 }
@@ -684,7 +697,7 @@ void GpuEngine::startShiftedPass(RawFrame& frame, const PassParams& p, const Raw
         frame.computedPixels = m_totalPixels;
         return;
     }
-    for (unsigned i = 0; i < 2; ++i)
+    for (unsigned i = 0; i < (from.extras && frame.extras ? 2u : 1u); ++i)
         glCopyImageSubData(i == 0 ? from.tex0 : from.tex1, GL_TEXTURE_2D, 0, kept.x() + dx, kept.y() + dy, 0,
                            i == 0 ? frame.tex0 : frame.tex1, GL_TEXTURE_2D, 0, kept.x(), kept.y(), 0, kept.width(),
                            kept.height(), 1);
@@ -744,12 +757,20 @@ void GpuEngine::bindPassUniforms()
     glUniform1i(loc("uTrap"), p.trap);
     glUniform2f(loc("uTrapC"), float(p.trapX), float(p.trapY));
     glUniform1f(loc("uTrapR"), float(p.trapSize));
-    // Shallow Mandelbrot views (power 2) skip the main cardioid and the period-2 disk: single precision tells them
-    // apart from the edge only while a pixel is far larger than its rounding.
-    const bool shallow = !p.julia && p.power == 2 && p.formula == 0 && !p.wideRange && p.shallowCheck
-                         && p.view.scale.log2Abs() > -10.0;
-    glUniform1i(loc("uShallowCheck"), shallow ? 1 : 0);
-    glUniform2f(loc("uRefC"), float(m_refC.x()), float(m_refC.y()));
+    const core::KnownInside& k = m_known;
+    glUniform1i(loc("uKnown"), knownInside(p) ? 1 : 0);
+    glUniform3f(loc("uKnownCardioid"), float(k.cardioid), float(k.cardioidX), float(k.cardioidY));
+    glUniform3f(loc("uKnownDisk"), float(k.disk), float(k.diskX), float(k.diskY));
+    glUniform4f(loc("uKnownAt"), float(k.x), float(k.y), float(k.q), float(k.scale));
+    glUniform1i(loc("uReuse"), !m_reuse.tex0 ? 0 : m_reuse.blend ? 2 : 1);
+    glUniform1i(loc("uFrom0"), 0);
+    glUniform1i(loc("uFrom1"), 1);
+    glUniform2i(loc("uFromSize"), m_reuse.w, m_reuse.h);
+    glUniform2i(loc("uFromD"), m_reuse.dx, m_reuse.dy);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, m_reuse.tex1);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, m_reuse.tex0);
     m_loc.origin = loc("uOrigin");
     m_loc.tileSize = loc("uTileSize");
     m_loc.budget = loc("uStepBudget");
@@ -918,6 +939,13 @@ bool GpuEngine::continuePass(RawFrame& frame, double budgetMs)
         // A round with next to no work is all round trip (its steps, half a microsecond each, taken off).
         if (pixels < 16384 && budget <= 1024)
             m_roundTripMs = 0.7 * m_roundTripMs + 0.3 * std::clamp(roundMs - 5e-4 * double(budget), 0.05, 5.0);
+        // How long one step takes when next to nothing else runs: a pixel's steps come one after the other, so a round
+        // takes at least all of them, however few its pixels are.
+        if (pixels < 16384 && budget >= 1024 && unfinished > 0) {
+            const double per = std::max(0.0, roundMs - m_roundTripMs) / double(budget);
+            m_msPerSerialStep = 0.7 * m_msPerSerialStep + 0.3 * std::clamp(per, 1e-4, 1e-2);
+        }
+        frame.serialMs += std::min(roundMs, m_roundTripMs + m_msPerSerialStep * double(budget));
         const double workMs = std::max(roundMs - m_roundTripMs, 0.2 * roundMs);
         // A round that ran well over its time: the next ones get proportionally less. Rounds with time to spare
         // win it back a step at a time.
@@ -934,8 +962,13 @@ bool GpuEngine::continuePass(RawFrame& frame, double budgetMs)
             m_msPerWork = m_msPerWork < 0 ? per : 0.7 * m_msPerWork + 0.3 * per;
         }
     }
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, 0);
     glUseProgram(0);
     if (!m_tiles.empty()) return false;
+    m_reuse = {};
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_stats);
     glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(PassStats), &frame.stats);
@@ -1031,6 +1064,36 @@ void GpuEngine::freeTarget(ColorTarget& t)
     t.valid = false;
 }
 
+void GpuEngine::ensureWidthMap(int w, int h)
+{
+    if (m_widthTex[0] && m_widthW >= w && m_widthH >= h) return;
+    freeWidthMap();
+    m_widthW = std::max(w, m_widthW);
+    m_widthH = std::max(h, m_widthH);
+    glGenTextures(2, m_widthTex);
+    glGenFramebuffers(2, m_widthFbo);
+    for (int i = 0; i < 2; ++i) {
+        glBindTexture(GL_TEXTURE_2D, m_widthTex[i]);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RG16F, m_widthW, m_widthH);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, m_widthFbo[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_widthTex[i], 0);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void GpuEngine::freeWidthMap()
+{
+    if (m_widthTex[0]) {
+        glDeleteFramebuffers(2, m_widthFbo);
+        glDeleteTextures(2, m_widthTex);
+    }
+    m_widthTex[0] = m_widthTex[1] = m_widthFbo[0] = m_widthFbo[1] = 0;
+}
+
 static QVector3D toVec(const QColor& c) { return QVector3D(float(c.redF()), float(c.greenF()), float(c.blueF())); }
 
 void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double timeSeconds, ColorTarget& target,
@@ -1055,7 +1118,7 @@ void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, raw.tex0);
     glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, raw.tex1);
+    glBindTexture(GL_TEXTURE_2D, secondTexture(raw));
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, m_paletteTex);
     glUniform1i(loc("uRaw0"), 0);
@@ -1091,6 +1154,44 @@ void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double
     glUniform1i(loc("uInterior"), c.interiorStyle);
     vec3("uIn1", toVec(c.interiorColor));
     vec3("uIn2", toVec(c.interiorColor2));
+    const bool detail = c.fineDetail != int(core::FineDetail::Averaged) && c.followsEscapeTime();
+    glUniform1i(loc("uDetail"), detail ? c.fineDetail : 0);
+    glUniform1f(loc("uBandOrigin"), float(c.bandOrigin));
+    glUniform1i(loc("uWidths"), 3);
+    glUniform1f(loc("uLogPower"), float(std::log(std::max(2, raw.pass.power))));
+    // A preview's bands are those of the full picture.
+    const int divisor = std::max(1, raw.divisor);
+    glUniform1f(loc("uCoarse"), float(divisor / std::max(1.0, whole.height() * divisor / kBandLines)));
+    glUniform1i(loc("uStride"), bandStride(whole.height()));
+    glUniform1f(loc("uBandWidth"), c.fineDetail == int(core::FineDetail::FineBands) ? 0.25f : 0.09f);
+    // A very large frame in strips, so that no draw comes near the driver's time limit on a slow card.
+    auto draw = [&](int w, int h) {
+        const int strip = std::max(1, int(double(kStripPixels) * h / (double(raw.rawW) * raw.rawH)));
+        if (strip < h) glEnable(GL_SCISSOR_TEST);
+        for (int y = 0; y < h; y += strip) {
+            if (strip < h) glScissor(0, y, w, std::min(strip, h - y));
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        if (strip < h) glDisable(GL_SCISSOR_TEST);
+    };
+    if (detail) {
+        // How wide the bands are around each pixel, smoothed: it decides how much they slow down there.
+        glActiveTexture(GL_TEXTURE3);   // (before ensureWidthMap, which binds its new textures)
+        ensureWidthMap(raw.outW, raw.outH);
+        glUniform2i(loc("uMapSize"), raw.outW, raw.outH);
+        glViewport(0, 0, raw.outW, raw.outH);
+        glBindVertexArray(m_vao);
+        for (int stage = 1; stage <= 3; ++stage) {
+            glBindTexture(GL_TEXTURE_2D, m_widthTex[stage == 2 ? 0 : 1]);
+            glBindFramebuffer(GL_FRAMEBUFFER, m_widthFbo[stage == 2 ? 1 : 0]);
+            glUniform1i(loc("uStage"), stage);
+            draw(raw.outW, raw.outH);
+        }
+        glBindTexture(GL_TEXTURE_2D, m_widthTex[0]);
+        glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
+        glViewport(0, 0, target.w, target.h);
+    }
+    glUniform1i(loc("uStage"), 0);
     glUniform1f(loc("uHue"), float(c.hue * M_PI / 180.0));
     glUniform1f(loc("uSat"), float(c.saturation));
     glUniform1f(loc("uBright"), float(c.brightness));
@@ -1100,10 +1201,10 @@ void GpuEngine::colorize(const RawFrame& raw, const core::ColorParams& c, double
     glUniform1f(loc("uGrain"), float(c.grain));
     glUniform1f(loc("uSeed"), 0.0f);
     glBindVertexArray(m_vao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    draw(target.w, target.h);
     glBindVertexArray(0);
     glUseProgram(0);
-    for (int unit : {2, 1, 0}) {
+    for (int unit : {3, 2, 1, 0}) {
         glActiveTexture(GLenum(GL_TEXTURE0 + unit));
         glBindTexture(GL_TEXTURE_2D, 0);
     }
@@ -1223,7 +1324,7 @@ void GpuEngine::endScreen(const core::ColorParams& c)
 }
 
 void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int screenW, int screenH, const QColor& bg,
-                        bool over, const ScreenLook& look, double opacity)
+                        bool over, const ScreenLook& look, double opacity, double rim)
 {
     if (!m_ready) return;
     glViewport(0, 0, screenW, screenH);
@@ -1260,7 +1361,16 @@ void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int s
         && picture.w == int(std::lround(screenW * density)) && picture.h == int(std::lround(screenH * density)))
         box = int(std::round(density));
     const bool sharp = density < 0.97, shrunk = density > 1.03 && box == 0;
-    if (shrunk) {
+    // Does it reach every corner of the screen?
+    bool covers = true;
+    for (const double sx : {-1.0, 1.0})
+        for (const double sy : {-1.0, 1.0}) {
+            const double qx = sx * double(screenW) / double(std::max(screenH, 1)), qy = sy;
+            const double ox = m[0] * qx + m[2] * qy + tx, oy = m[1] * qx + m[3] * qy + ty;
+            if (std::fabs(ox) > double(picture.w) / double(std::max(picture.h, 1)) + 1e-3 || std::fabs(oy) > 1.0 + 1e-3) covers = false;
+        }
+    const bool around = !over && !covers && !picture.fixed;   // what lies past it is filled from its smaller copies
+    if (shrunk || around) {
         if (!picture.mips) {
             glGenerateMipmap(GL_TEXTURE_2D);
             const_cast<ColorTarget&>(picture).mips = true;
@@ -1296,26 +1406,18 @@ void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int s
     // sharpness and glow). Not when it covers the whole screen: then nothing of the other one may show through.
     float feather = 0.f;
     if (over) {
-        const double screenAspect = double(screenW) / double(std::max(screenH, 1));
-        const double pictureAspect = double(picture.w) / double(std::max(picture.h, 1));
-        bool covers = true;
-        for (const double sx : {-1.0, 1.0})
-            for (const double sy : {-1.0, 1.0}) {
-                const double qx = sx * screenAspect, qy = sy;
-                const double ox = m[0] * qx + m[2] * qy + tx, oy = m[1] * qx + m[3] * qy + ty;
-                if (std::fabs(ox) > pictureAspect + 1e-3 || std::fabs(oy) > 1.0 + 1e-3) covers = false;
-            }
-        if (!covers) feather = 0.04f;
+        if (!covers) feather = float(rim);
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);   // the screen's own alpha stays
     }
     glUniform1f(loc("uFeather"), feather);
+    glUniform1f(loc("uAround"), around ? float(std::max(1.0, std::log2(double(picture.h) / 12.0))) : 0.f);
     glUniform1f(loc("uOpacity"), float(std::clamp(opacity, 0.0, 1.0)));
     glBindVertexArray(m_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
     if (over) glDisable(GL_BLEND);
-    if (shrunk) glBindSampler(0, 0);
+    if (shrunk || around) glBindSampler(0, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glUseProgram(0);
 }
@@ -1374,15 +1476,74 @@ std::vector<float> GpuEngine::readRawSmall(const RawFrame& f, int maxW, int* out
 
 QImage GpuEngine::readTarget(const ColorTarget& t)
 {
-    if (!t.fbo) return {};
-    QImage img(t.w, t.h, QImage::Format_RGBA8888);
-    GLint prev = 0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev);
+    Readback r;
+    startRead(t, r);
+    const QImage img = takeRead(r);
+    freeRead(r);
+    return img;
+}
+
+void GpuEngine::startRead(const ColorTarget& t, Readback& r)
+{
+    r.pending = false;
+    if (!t.fbo) return;
+    GLint draw = 0, read = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    if (!r.fbo || r.w != t.w || r.h != t.h) {
+        freeRead(r);
+        glGenTextures(1, &r.tex);
+        glBindTexture(GL_TEXTURE_2D, r.tex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, t.w, t.h);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glGenFramebuffers(1, &r.fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r.tex, 0);
+        glGenBuffers(1, &r.buffer);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, r.buffer);
+        glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(t.w) * t.h * 4, nullptr, GL_STREAM_READ);
+        r.w = t.w;
+        r.h = t.h;
+    }
+    // The target holds 16-bit floats. Asked for bytes, the driver would turn them into bytes on the processor, with
+    // everything waiting (8 of the 10 ms a 1080p movie frame took): the card does it in no time.
     glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, r.fbo);
+    glBlitFramebuffer(0, 0, t.w, t.h, 0, 0, t.w, t.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, r.fbo);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, r.buffer);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glReadPixels(0, 0, t.w, t.h, GL_RGBA, GL_UNSIGNED_BYTE, img.bits());
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(prev));
-    return img.convertToFormat(QImage::Format_RGB32);
+    glReadPixels(0, 0, t.w, t.h, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);   // into the buffer: returns at once
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(draw));
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
+    glFlush();
+    r.pending = true;
+}
+
+QImage GpuEngine::takeRead(Readback& r)
+{
+    if (!r.pending) return {};
+    r.pending = false;
+    QImage img(r.w, r.h, QImage::Format_RGB32);
+    if (img.isNull()) return {};
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, r.buffer);
+    const qsizetype bytes = qsizetype(r.w) * r.h * 4;
+    const void* p = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, GLsizeiptr(bytes), GL_MAP_READ_BIT);   // (waits for the copy)
+    if (p) std::memcpy(img.bits(), p, size_t(bytes));
+    const bool whole = p && glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    return whole ? img : QImage();
+}
+
+void GpuEngine::freeRead(Readback& r)
+{
+    if (QOpenGLContext::currentContext()) {
+        if (r.fbo) glDeleteFramebuffers(1, &r.fbo);
+        if (r.tex) glDeleteTextures(1, &r.tex);
+        if (r.buffer) glDeleteBuffers(1, &r.buffer);
+    }
+    r = Readback();
 }
 
 }  // namespace render

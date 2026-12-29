@@ -48,6 +48,18 @@ uniform float uVignette;
 uniform float uGrain;
 uniform float uSeed;
 
+// Detail finer than a pixel, for the styles that follow the iteration count (gradient and sine waves): there the bands
+// are narrower than the pixels and average to one flat color.
+uniform int uDetail;          // 0 that average, 1 and 2 slower bands, 3 those with dark lines
+uniform float uBandWidth;     // how much of the palette a pixel may cover before the bands slow down, in turns
+uniform float uBandOrigin;    // where the slower bands count from, in turns
+uniform int uStage;           // 0 the colors, 1 the map of the bands' widths, 2 and 3 its smoothing (across, then down)
+uniform sampler2D uWidths;    // the map: log2 of the width in palette turns per pixel, times its weight, and the weight
+uniform ivec2 uMapSize;
+uniform float uCoarse;        // how many pixels of the full picture one pixel of this one stands for (a preview's)
+uniform int uStride;          // how many pixels apart the map is smoothed: more in a picture larger than the usual
+uniform float uLogPower;     // log of the fractal's power: how the slope of the escape time follows from the distance
+
 const float TAU = 6.28318530717958647692;
 
 const float PI = 3.14159265358979323846;
@@ -138,6 +150,78 @@ float coordWidth(ivec2 rawPx, float t, vec2 nrm, out float bend)
     return w;
 }
 
+// log2 of the bands' width at one sample, in palette turns per pixel of the full picture. The slope of the escape time
+// follows from the distance to the set; right beside a filament it grows without end, so the width is at most twelve
+// times the change over a whole pixel. Neither depends on the samples per pixel, so the bands don't either.
+float widthAt(ivec2 rawPx, vec2 muDe)
+{
+    float side = float(uSS * uDown), t = bandValue(muDe.x);
+    float slope = side / (uCoarse * max(muDe.y, 1.0e-12) * uLogPower);   // iterations per pixel of the full picture
+    float perIteration = uScale == 1 ? 0.3 / sqrt(max(muDe.x, 1.0))       // (how fast bandValue changes there)
+                       : uScale == 2 ? 0.5 / (0.6931472 * (max(muDe.x, 0.0) + 1.0)) : 1.0 / 24.0;
+    int pixel = max(1, int(round(side / uCoarse)));
+    float change = 0.0;
+    for (int axis = 0; axis < 2; ++axis) {
+        ivec2 d = axis == 0 ? ivec2(pixel, 0) : ivec2(0, pixel);
+        float sum = 0.0, found = 0.0;
+        for (int s = -1; s <= 1; s += 2) {
+            ivec2 q = rawPx + s * d;
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uRawSize))) continue;
+            float mu = texelFetch(uRaw0, q, 0).x;
+            if (mu < 0.0) continue;
+            sum += abs(bandValue(mu) - t);
+            found += 1.0;
+        }
+        change = max(change, sum / max(found, 1.0));
+    }
+    return max(log2(max(min(slope * perIteration * uDensity, change * 12.0), 1.0e-6)), -8.0);
+}
+
+// The map's value for one pixel: how wide the bands are there, from all of its samples.
+vec4 bandWidths(ivec2 px)
+{
+    int n = uFilter ? uSS * uDown : 0;
+    vec2 sum = vec2(0.0);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            ivec2 q = px * n + ivec2(i, j);
+            vec2 muDe = texelFetch(uRaw0, q, 0).xy;
+            if (muDe.x >= 0.0) sum += vec2(widthAt(q, muDe), 1.0);
+        }
+    return vec4(sum / float(max(n * n, 1)), 0.0, 0.0);
+}
+
+vec4 smoothed(ivec2 px, ivec2 dir)
+{
+    // As far as 1.4 pixels of the full picture: less than a pixel of a coarse preview, every few pixels of a large one.
+    float narrow = max(uCoarse, 1.0), weights = 1.0;
+    vec4 sum = texelFetch(uWidths, px, 0);
+    for (int i = 1; i <= 4; ++i) {
+        float weight = exp(-0.25 * float(i * i) * narrow * narrow);
+        sum += (texelFetch(uWidths, clamp(px + dir * (i * uStride), ivec2(0), uMapSize - 1), 0)
+              + texelFetch(uWidths, clamp(px - dir * (i * uStride), ivec2(0), uMapSize - 1), 0)) * weight;
+        weights += 2.0 * weight;
+    }
+    return sum / weights;
+}
+
+// log2 of the bands' width around a sample, in palette turns per pixel of the full picture.
+float widthAround(ivec2 rawPx)
+{
+    vec2 p = clamp((vec2(rawPx) + 0.5) / float(uSS * uDown), vec2(0.5), vec2(uMapSize) - 0.5);
+    vec2 m = textureLod(uWidths, p / vec2(textureSize(uWidths, 0)), 0.0).rg;
+    return m.y > 1.0e-3 ? m.x / m.y : -8.0;
+}
+
+vec3 bandColor(float t, float width)
+{
+    if (uStyle != 1) return palette(t, width);
+    // Each wave averaged over the width: a box filter turns cos into cos times sinc.
+    vec3 x = PI * uSineFreq * width;
+    vec3 damp = mix(vec3(1.0), clamp(sin(x) / max(x, vec3(1.0e-4)), 0.0, 1.0), step(vec3(1.0e-3), x));
+    return clamp(vec3(uSineBase) + uSineHeight * damp * cos(TAU * (uSineFreq * t + uSinePhase)), 0.0, 1.0);
+}
+
 vec3 sampleColor(ivec2 rawPx, ivec2 outPx)
 {
     vec4 r0 = texelFetch(uRaw0, rawPx, 0);
@@ -157,7 +241,7 @@ vec3 sampleColor(ivec2 rawPx, ivec2 outPx)
         }
         return col;
     }
-    float bend = 0.0;
+    float bend = 0.0, fine = 0.0;   // fine: 1 where the detail is finer than the pixels
     if (uStyle == 2) {
         col = moire(r1.x, outPx);
     } else {
@@ -165,20 +249,31 @@ vec3 sampleColor(ivec2 rawPx, ivec2 outPx)
         // (each halving moves 1/4 of a turn). Both move 1/4 turn per halving; the others follow their own value.
         float t = paletteCoord(r0, r1);
         float width = coordWidth(rawPx, t, r0.zw, bend);
-        if (uStyle == 1) {
-            // Each wave averaged over the width: a box filter turns cos into cos times sinc.
-            vec3 x = PI * uSineFreq * width;
-            vec3 damp = mix(vec3(1.0), clamp(sin(x) / max(x, vec3(1.0e-4)), 0.0, 1.0), step(vec3(1.0e-3), x));
-            col = clamp(vec3(uSineBase) + uSineHeight * damp * cos(TAU * (uSineFreq * t + uSinePhase)), 0.0, 1.0);
+        if (uDetail > 0) {
+            // Where the bands are too fine for the pixels they slow down, by powers of two so that they stay where
+            // they are: each halving of the view on the way in brings them back by one step, faded over.
+            float around = widthAround(rawPx);
+            float k = max(around - log2(uBandWidth), 0.0);
+            float slow = exp2(floor(k));
+            float from = uOffset + uBandOrigin;
+            col = mix(bandColor((t - from) / slow + from, width / slow),
+                      bandColor((t - from) / (slow * 2.0) + from, width / (slow * 2.0)), smoothstep(0.0, 1.0, fract(k)));
+            fine = smoothstep(-1.5, 0.7, around);
         } else {
-            col = palette(t, width);
+            col = bandColor(t, width);
         }
     }
     // The light fades out where the surface turns too fast for the pixels (its average there is about no light).
     col = shade(col, r0.zw, false, uLightStrength * (1.0 - smoothstep(0.08, 0.6, bend)));
+    float de = r0.y / float(uSS * uDown);
+    if (uDetail == 3) {
+        // Darker the closer to a filament, a little lighter between them.
+        float v = smoothstep(-3.5, 0.5, log2(max(de * uCoarse, 1.0e-6)));
+        col *= mix(1.0, 0.45 + 0.8 * v, fine);
+    }
     if (uEdgeGlow > 0.0) {
-        float de = r0.y / float(uSS * uDown);
-        float g = uEdgeGlow * exp(-de / max(uEdgeWidth, 0.05));
+        // (Among filaments finer than the pixels everything is close to one: the glow would paint it all one color.)
+        float g = uEdgeGlow * exp(-de / max(uEdgeWidth, 0.05)) * (1.0 - 0.8 * fine);
         col = mix(col, uEdgeColor, clamp(g, 0.0, 1.0));
     }
     return col;
@@ -194,6 +289,10 @@ float hash(vec2 p)
 void main()
 {
     ivec2 localPx = ivec2(gl_FragCoord.xy);
+    if (uStage > 0) {
+        fragColor = uStage == 1 ? bandWidths(localPx) : smoothed(localPx, uStage == 2 ? ivec2(1, 0) : ivec2(0, 1));
+        return;
+    }
     ivec2 outPx = localPx / uDown + uOrigin;   // the pixel within the whole picture (exports are drawn in pieces)
     vec3 acc = vec3(0.0);
     for (int j = 0; j < uSS; ++j)

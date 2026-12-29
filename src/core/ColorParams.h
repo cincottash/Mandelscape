@@ -12,14 +12,21 @@ namespace core {
 enum class ColorStyle { Gradient = 0, SineWaves = 1, Moire = 2, Distance = 3, Stripes = 4, Angle = 5, OrbitTrap = 6 };
 enum class TrapShape { Point = 0, Cross = 1, Circle = 2 };
 enum class InteriorStyle { Solid = 0, Diagonal = 1, Depth = 2 };
+// Where the color bands are finer than a pixel: averaged to one flat color, or slowed down until they can be seen
+// (finer or wider bands; dark lines: the filaments drawn darker as well).
+enum class FineDetail { Averaged = 0, FineBands = 1, WideBands = 2, DarkLines = 3 };
 
 struct ColorParams {
     int style = int(ColorStyle::Gradient);
     QString palette = QStringLiteral("Seahorse");
     int colorScale = 0;            // 0 linear, 1 square root, 2 logarithmic
+    int fineDetail = int(FineDetail::WideBands);   // for the styles that follow the escape time (followsEscapeTime)
     double density = 1.0;
     double offset = 0.0;
     double cycleSpeed = 0.0;       // palette turns per second while the view is open
+    // Where the fine detail's slower bands count from, in palette turns. Never saved: only a seamless loop moves it,
+    // so that its end slows down to the same colors as its start.
+    double bandOrigin = 0.0;
 
     double sineFreqR = 1.0, sineFreqG = 1.0, sineFreqB = 1.0;
     double sinePhaseR = 0.0, sinePhaseG = 0.10, sinePhaseB = 0.20;
@@ -60,6 +67,8 @@ struct ColorParams {
     double sphereSize = 0.0, sphereShade = 0.6, sphereShine = 0.5;
     QColor sphereBackground{0x0B, 0x0D, 0x12};
 
+    bool followsEscapeTime() const { return style == int(ColorStyle::Gradient) || style == int(ColorStyle::SineWaves); }
+
     QJsonObject toJson() const;
     void fromJson(const QJsonObject& o);
     bool operator==(const ColorParams& o) const { return toJson() == o.toJson(); }
@@ -87,6 +96,7 @@ QStringList styleNames();          // index = ColorStyle
 QStringList interiorStyleNames();  // index = InteriorStyle
 QStringList trapShapeNames();      // index = TrapShape
 QStringList colorScaleNames();
+QStringList fineDetailNames();     // index = FineDetail
 
 // Ready-made looks: a full set of color settings each.
 struct Look {

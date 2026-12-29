@@ -36,6 +36,7 @@ void fields(Settings& s, F&& f)
     f("zoom_sharpen", s.zoomSharpen);
     f("session", s.session);
     f("last_folder", s.lastFolder);
+    f("recording", s.recording);
     f("custom_palettes", s.customPalettes);
 }
 

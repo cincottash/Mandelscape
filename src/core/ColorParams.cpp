@@ -118,6 +118,11 @@ QStringList colorScaleNames()
     return {T("Linear"), T("Square Root"), T("Logarithmic")};
 }
 
+QStringList fineDetailNames()
+{
+    return {T("Averaged"), T("Fine Bands"), T("Wide Bands"), T("Wide Bands With Dark Lines")};
+}
+
 static QString colorText(const QColor& c) { return c.name(QColor::HexRgb).toUpper(); }
 
 QJsonObject ColorParams::toJson() const
@@ -128,6 +133,7 @@ QJsonObject ColorParams::toJson() const
     // A palette of the user's own travels with the colors, so a shared location file brings it along.
     if (isCustomPalette(palette)) o.insert(QStringLiteral("palette_stops"), paletteByName(palette).stopsJson());
     o.insert(QStringLiteral("color_scale"), colorScale);
+    o.insert(QStringLiteral("fine_detail"), fineDetail);
     o.insert(QStringLiteral("trap_shape"), trapShape);
     o.insert(QStringLiteral("buddha_nebula"), buddhaNebula);
     for (const SliderSpec& s : sliderSpecs()) o.insert(QLatin1String(s.key), this->*(s.member));
@@ -153,6 +159,7 @@ void ColorParams::fromJson(const QJsonObject& o)
     }
     palette = paletteByName(pname).name;
     colorScale = std::clamp(o.value(QStringLiteral("color_scale")).toInt(d.colorScale), 0, 2);
+    fineDetail = std::clamp(o.value(QStringLiteral("fine_detail")).toInt(d.fineDetail), 0, int(FineDetail::DarkLines));
     trapShape = std::clamp(o.value(QStringLiteral("trap_shape")).toInt(d.trapShape), 0, int(trapShapeNames().size()) - 1);
     buddhaNebula = std::clamp(o.value(QStringLiteral("buddha_nebula")).toInt(d.buddhaNebula), 0, 1);
     for (const SliderSpec& s : sliderSpecs()) {

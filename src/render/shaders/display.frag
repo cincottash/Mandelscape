@@ -33,6 +33,10 @@ uniform int uBox;
 // A magnified picture sharpened: each pixel pushed away from the average of its four neighbors, and held within
 // their range so no halos appear. No detail is added; edges only read as crisper until the real picture arrives.
 uniform float uSharpen;      // 0 off; grows with the magnification
+// Over 0: the picture doesn't reach the screen's rim (a zoom out faster than pictures can be made). What lies past its
+// edge is filled with its own colors nearby, far out of focus (from the smaller copy of this level), instead of a dark
+// frame, and its edge fades into them.
+uniform float uAround;
 
 float hash(vec2 p)
 {
@@ -67,6 +71,16 @@ vec3 catmullRom(vec2 ip)
     return max(r, vec3(0.0));   // (the pictures aren't cut off at white: the adjustments below come first)
 }
 
+vec3 around(vec2 uv)
+{
+    float away = length((uv - clamp(uv, 0.0, 1.0)) * vec2(uImageSize.x / uImageSize.y, 1.0));   // in picture heights
+    float level = uAround + min(2.0, away);
+    vec2 at = 1.0 - abs(mod(uv, 2.0) - 1.0);   // mirrored at the edges: they go on without a step
+    vec2 d = vec2(0.09 * uImageSize.y / uImageSize.x, 0.09);
+    return 0.25 * (textureLod(uImage, at + d, level).rgb + textureLod(uImage, at - d, level).rgb
+                   + textureLod(uImage, at + vec2(d.x, -d.y), level).rgb + textureLod(uImage, at + vec2(-d.x, d.y), level).rgb);
+}
+
 void main()
 {
     vec2 px = vec2(gl_FragCoord.x, uScreen.y - gl_FragCoord.y);   // from the top-left
@@ -76,13 +90,16 @@ void main()
     float ih = 0.5 * uImageSize.y;
     vec2 ip = vec2(qo.x * ih + 0.5 * uImageSize.x, -qo.y * ih + ih);
     vec2 uv = ip / uImageSize;
-    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+    bool outside = uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0;
+    if (outside && uAround <= 0.0) {
         if (uOver != 0) discard;
         fragColor = vec4(uBackground, 1.0);
         return;
     }
     vec3 col;
-    if (uBox > 1) {
+    if (outside) {
+        col = around(uv);
+    } else if (uBox > 1) {
         ivec2 first = ivec2(floor(ip / float(uBox))) * uBox;
         ivec2 last = ivec2(uImageSize) - 1;
         col = vec3(0.0);
@@ -98,6 +115,11 @@ void main()
             vec3 lo = min(min(min(a, b), min(c, d)), col), hi = max(max(max(a, b), max(c, d)), col);
             col = clamp(col + uSharpen * (col - 0.25 * (a + b + c + d)), lo, hi);
         }
+    }
+    if (uAround > 0.0 && !outside) {
+        vec2 rim = min(uv, 1.0 - uv) * vec2(uImageSize.x / uImageSize.y, 1.0);
+        float inside = smoothstep(0.0, 0.08, min(rim.x, rim.y));
+        if (inside < 1.0) col = mix(around(uv), col, inside);
     }
     // Hue, saturation, contrast and brightness, gamma: colorize.frag's steps, in its order.
     if (uHue != 0.0) {

@@ -4,11 +4,11 @@
 
 ## Menus
 
-- **File:** Open Location…, Save Location…, Save Picture…, Save to Gallery…, Copy Location, Paste Location, Settings
-  (Language: English or Español, the app restarts in it; Change App Data Folder…; Reset Settings to Defaults…), Quit
-- **Explore:** Back, Forward, Reset View, Zoom In, Zoom Out, Turn Left, Turn Right, Straighten, Add to Places…, Gallery,
-  Randomize Everything, Randomize Colors, Autopilot, Pause Animation, Autopilot Speed, Record Zoom…
-- **Edit:** Undo, Redo, Reset Colors to Defaults, Reset Everything to Defaults, Edit Palette…, Delete This Palette
+- **File:** Open Location, Save Location, Save Picture, Save to Gallery, Copy Location, Paste Location, Settings
+  (Language: English or Español, the app restarts in it; Change App Data Folder; Reset Settings to Defaults), Quit
+- **Explore:** Back, Forward, Reset View, Zoom In, Zoom Out, Turn Left, Turn Right, Straighten, Add to Places, Gallery,
+  Randomize Everything, Randomize Colors, Autopilot, Pause Animation, Autopilot Speed, Record Zoom
+- **Edit:** Undo, Redo, Reset Colors to Defaults, Reset Everything to Defaults, Edit Palette, Delete This Palette
 - **View:** Theme, Window Opacity, Julia Preview, Anti-Aliasing, Zoom Speed, Zooming, Lock Cards, Cards on Both Sides,
   Always on Top, Full Screen, Reset View Options
 - **Help:** Mouse and Keys, Project Website, Open App Data Folder, Report a Problem, About
