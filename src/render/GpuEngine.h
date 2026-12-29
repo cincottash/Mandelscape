@@ -4,6 +4,7 @@
 
 #include "core/ColorParams.h"
 #include "core/FloatExp.h"
+#include "core/KnownInside.h"
 #include "core/Reference.h"
 #include "core/View.h"
 
@@ -19,6 +20,8 @@ namespace render {
 
 struct PassStats {
     quint32 maxN = 0, maxIdx = 0, glitches = 0, nearMax = 0, escaped = 0, maxEscN = 0, inside = 0, unfinished = 0;
+    quint32 reused = 0;           // pixels taken over from another frame (Reuse)
+    quint32 known = 0;            // of the inside ones: in the main cardioid or its disk, where no limit is too low
 };
 
 struct PassParams {
@@ -38,13 +41,16 @@ struct PassParams {
     bool wideRange = false;       // the extended-range shader (deep zooms)
     bool useBla = true;
     bool boxing = true;           // fill blocks enclosed by inside pixels without iterating them
-    bool shallowCheck = true;     // shallow views: skip the main cardioid and the period-2 disk
+    bool knownInside = true;      // the main cardioid and the disk to its left are filled without iterating them
+    bool extras = true;           // the second texture is wanted (false saves half the memory: see RawFrame::extras)
 };
 
 // One render's raw numbers (two float textures) and what it was rendered for.
 struct RawFrame {
     unsigned tex0 = 0, tex1 = 0;
     int allocW = 0, allocH = 0;   // texture size (may be larger than the pass)
+    bool extras = true;           // false: tex1 is a single pixel, for colors that need only the escape time, the
+                                  // distance and the normal
     int rawW = 0, rawH = 0;       // the pass's raw size = out size * ss
     int outW = 0, outH = 0;
     int ss = 1;
@@ -61,6 +67,22 @@ struct RawFrame {
     long long computedPixels = 0; // raw pixels the pass computed (the rest were copied)
     int rounds = 0;               // rounds of dispatches it took, and the longest one (how well the slices fit)
     double worstRoundMs = 0;
+};
+
+// A frame at half another's scale (and the same angle) whose pixels lie on that one's pixels or halfway between them:
+// pixel p is the other's pixel (p + d) / 2. Where that is whole its numbers are taken over; `blend`: so are averages of
+// the pixels around, where they are far from the set and nearly the same.
+struct Reuse {
+    const RawFrame* from = nullptr;
+    int dx = 0, dy = 0;
+    bool blend = false;
+};
+
+// A picture on its way from the graphics card to the program, fetched without waiting for either.
+struct Readback {
+    unsigned tex = 0, fbo = 0, buffer = 0;
+    int w = 0, h = 0;
+    bool pending = false;         // a picture is on its way
 };
 
 // Buddhabrot: what is counted, and where.
@@ -139,8 +161,9 @@ public:
     bool hasReference() const { return m_refLen > 0; }
     int referenceLength() const { return m_refLen; }
 
-    // Starts computing `frame` for these parameters; continuePass() does the work in slices.
-    void startPass(RawFrame& frame, const PassParams& p);
+    // Starts computing `frame` for these parameters; continuePass() does the work in slices. `reuse`: the frame whose
+    // numbers are taken over where they fit; it must stay until the pass is done.
+    void startPass(RawFrame& frame, const PassParams& p, const Reuse& reuse = {});
     // The same for a view that is `from`'s moved by whole raw pixels: raw pixel (x, y) of the new frame is pixel
     // (x + dx, y + dy) of `from`. The pixels both cover are copied; only the uncovered edges are computed. `from`
     // must be complete and the same size, and `p` the same as its pass but for the place.
@@ -166,10 +189,10 @@ public:
     // empty: evenly. buddhaReset() goes back to evenly.
     void buddhaSetCells(const std::vector<float>& cells);
 
-    // Movie keyframes: a frame's raw numbers taken from a larger, finer keyframe instead of computed again.
-    // keyCovers(): the keyframe holds the whole frame view with at least minDensity keyframe pixels per frame pixel.
-    bool keyCovers(const RawFrame& key, const core::View& frameView, int outW, int outH, double minDensity) const;
-    bool resample(const RawFrame& key, const core::View& frameView, int outW, int outH, int ss, RawFrame& out);
+    // Movie keyframes: a frame's raw numbers taken from a larger, finer keyframe instead of computed again. `fine`: a
+    // second keyframe of a smaller part of the plane, used where it reaches (it takes over gradually from its edge on).
+    bool resample(const RawFrame& key, const RawFrame* fine, const core::View& frameView, int outW, int outH, int ss,
+                  RawFrame& out);
 
     void setPalette(const QVector<quint32>& rgba);
     // Testing: colors averaged over each pixel's width of the palette (on), or one sample per pixel (off).
@@ -207,6 +230,11 @@ public:
     void display(const ColorTarget& picture, const core::View& current, int screenW, int screenH, const QColor& bg,
                  bool over = false, const ScreenLook& look = {}, double opacity = 1.0, double rim = 0.04);
     QImage readTarget(const ColorTarget& t);
+    // The same in two steps, so several pictures can be on their way while the card goes on: startRead() has the card
+    // turn the picture into 8-bit colors and copy it; takeRead() waits for it and hands it over (null if none is).
+    void startRead(const ColorTarget& t, Readback& r);
+    QImage takeRead(Readback& r);
+    void freeRead(Readback& r);
     // The raw numbers of a frame (4 floats per raw pixel, row 0 at the top): which = 0 or 1. For tests.
     std::vector<float> readRaw(const RawFrame& f, int which);
     // A small copy of the first raw texture (nearest pixels, at most maxW wide), for a quick look at the picture.
@@ -217,11 +245,15 @@ public:
 private:
     unsigned compile(const QString& name, const QByteArray& source, unsigned type, QString* error);
     unsigned link(std::initializer_list<unsigned> shaders, QString* error);
-    void ensureFrameTextures(RawFrame& f, int w, int h);
+    void ensureFrameTextures(RawFrame& f, int w, int h, bool extras);
+    // What a sampler of the second texture gets: a frame without one has its first bound there instead (its numbers
+    // aren't used then, but reading past the end of a texture is undefined).
+    static unsigned secondTexture(const RawFrame& f) { return f.extras ? f.tex1 : f.tex0; }
     void ensurePassBuffers();                                // the lists and the boxing flags
     static qint64 phasePixels(const QRect& tile, int phase); // how many of the tile's pixels the phase starts
     void beginFrame(RawFrame& frame, const PassParams& p);   // the frame's fields and textures, the stats zeroed
     void queueTiles(const QList<QRect>& areas);              // the pass's work: these raw areas, in tiles
+    static bool knownInside(const PassParams& p) { return p.knownInside && !p.julia && p.power == 2 && p.formula == 0; }
     void bindPassUniforms();
     void bloom(ColorTarget& target, const core::ColorParams& c);   // the glow, on the finished colors
     void sphere(ColorTarget& target, const core::ColorParams& c);  // the picture wrapped onto a ball
@@ -260,12 +292,13 @@ private:
     unsigned m_paletteTex = 0;
     int m_refLen = 0;
     bool m_refEscaped = false;
-    QPointF m_refC;
     std::vector<int32_t> m_blaOffset, m_blaCount;
     int m_blaLevels = 0;
 
     // The pass in progress.
     PassParams m_pass;
+    core::KnownInside m_known;    // of its view
+    struct { unsigned tex0 = 0, tex1 = 0; int w = 0, h = 0, dx = 0, dy = 0; bool blend = false; } m_reuse;   // tex0 0: none
     std::vector<QRect> m_tiles;   // empty: no pass in progress
     long long m_totalPixels = 0, m_startedPixels = 0;
     unsigned m_passProg = 0;
@@ -291,6 +324,8 @@ public:
     // Most steps one round may need at worst. Measured on the RTX 4080: 1e10 to 2e11 a second, so a round takes
     // 0.02 to 0.4 s at worst, far under Windows' 2 s driver limit.
     static constexpr double kWorkCap = 4.0e9;
+    // Most raw pixels that one dispatch or draw resamples or colors: a larger frame is done in strips.
+    static constexpr int kStripPixels = 16 * 1024 * 1024;
     static constexpr int kMaxTile = 128;
     // How many tiles' pixels the list has room for (80 bytes each: two buffers of 42 MB), and how many one round
     // starts at most.

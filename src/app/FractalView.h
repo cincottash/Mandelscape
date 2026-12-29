@@ -9,6 +9,7 @@
 #include "core/Fractal.h"
 #include "core/View.h"
 #include "render/GpuEngine.h"
+#include "render/MovieFrames.h"
 #include "render/RenderCore.h"
 
 #include <QElapsedTimer>
@@ -76,11 +77,18 @@ public:
     // the reference orbit computed once for its deepest frame.
     bool beginMovie(const core::View& deepest, int w, int h);
     void endMovie();
-    // One movie frame, taken from a keyframe computed once per halving of the view (much faster than computing
-    // every frame; the colors are still made per frame, so color cycling and the loop's color matching work).
-    QImage renderMovieFrame(const core::View& v, int w, int h, int samplesPerSide, double timeSeconds, QString* error,
-                            const std::function<bool(double)>& progress = {});
+    // After beginMovie(): frames cut from keyframes, much faster than computing every frame (render/MovieFrames.h; the
+    // colors are still made per frame, so color cycling and the loop's color matching work). `path`: the view of every
+    // frame, in the order they are drawn. False when that isn't possible (the Buddhabrot, or frames too large for the
+    // graphics card's memory): renderPicture() makes them then.
+    bool beginMovieFrames(std::vector<core::View> path, int w, int h, int samplesPerSide);
+    // Draws the next frame of the path. The graphics card hands frames over a little later: up to
+    // MovieFrames::kAhead may be waiting, and takeMovieFrame() gives the oldest.
+    bool drawMovieFrame(double timeSeconds, QString* error, const std::function<bool(double)>& progress = {});
+    int movieFramesWaiting() const { return m_movie ? m_movie->waiting() : 0; }
+    QImage takeMovieFrame();
     int movieKeyframes() const { return m_movieKeyframes; }
+    double movieReusedShare() const { return m_movieReused; }   // how much of the keyframes others had already
     // Live recording: the screen as it is drawn becomes a movie, in real time, until stopped: the autopilot's flight,
     // zooms and drags, color cycling. Nothing is computed twice, so the movie is complete the moment it stops. The
     // pixels are read back without waiting for the graphics card (two buffers taking turns), and encoded on the
@@ -169,9 +177,9 @@ private:
     bool m_ok = false, m_tried = false;
     bool m_exporting = false;
     bool m_inMovie = false;
-    render::RawFrame m_movieKey, m_movieFrame;
-    render::ColorTarget m_movieTarget;
+    std::unique_ptr<render::MovieFrames> m_movie;   // from beginMovieFrames() to endMovie()
     int m_movieKeyframes = 0;
+    double m_movieReused = 0;
     QString m_error;
 
     core::View m_view;

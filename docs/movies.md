@@ -32,10 +32,10 @@ on the way and ends on the same point. MP4 plays everywhere; GIF and WebP loop b
 
 <br clear="right">
 
-Movies are made from keyframes (two per halving of the view, each a little larger and finer than a frame), so they
-render several times faster than frame by frame. **Full Quality** computes every frame on its own instead, for the
-sharpest finest detail. The movie is encoded while the next frames are computed, and the window stays responsive
-meanwhile.
+Movies are made from keyframes, one per halving of the view, each finer than a frame and each taking over what the one
+before it already has. The frames between are cut from them, so a movie renders several times faster than frame by frame.
+**Full Quality** computes every frame on its own instead, for the sharpest finest detail. The movie is encoded while the
+next frames are computed, and the window stays responsive meanwhile.
 
 ## Seamless loops
 

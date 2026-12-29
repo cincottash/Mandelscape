@@ -193,6 +193,7 @@
   {"en": "The autopilot stopped at the deepest zoom power %1 allows (about 1e-24).", "es": "El piloto automático se detuvo en el zoom más profundo que permite la potencia %1 (alrededor de 1e-24)."},
   {"en": "The autopilot stopped at the deepest zoom the %1 allows (about 1e-24).", "es": "El piloto automático se detuvo en el zoom más profundo que permite el %1 (alrededor de 1e-24)."},
   {"en": "The frame couldn't be taken from its keyframe.", "es": "No se pudo tomar el cuadro de su cuadro clave."},
+  {"en": "The graphics card didn't hand over a frame.", "es": "La tarjeta gráfica no entregó un cuadro."},
 
   {"en": "\"%1\" isn't a usable seed number (it must be a plain number between -4 and 4).", "es": "\"%1\" no es un número de semilla válido (debe ser un número simple entre -4 y 4)."},
   {"en": "%1\nA famous fractal in its own colors. Click to see it.", "es": "%1\nUn fractal famoso con sus propios colores. Haz clic para verlo."},

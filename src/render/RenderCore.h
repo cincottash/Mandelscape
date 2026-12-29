@@ -131,11 +131,14 @@ public:
     // `progress` gets 0..1 and returns false to cancel. A null image on cancel or error.
     QImage renderImage(const core::View& v, int w, int h, int ss, QString* error,
                        const std::function<bool(double)>& progress = {});
-    // The same, keeping the raw numbers on the graphics card instead of coloring them (movie keyframes). The frame
-    // must fit one piece (w * h * ss^2 at most kMaxRawPixels). The caller frees `out` with GpuEngine::freeFrame().
+    // The same, keeping the raw numbers on the graphics card instead of coloring them (movie keyframes). At most 16384
+    // raw pixels a side; the caller sees to it that the card's memory holds them. What `out` holds already is used again
+    // where it is large enough; the caller frees it with GpuEngine::freeFrame(). `reuse`: see GpuEngine::startPass().
     bool renderRaw(const core::View& v, int w, int h, int ss, RawFrame* out, QString* error,
-                   const std::function<bool(double)>& progress = {});
-    static constexpr int kMaxRawPixels = 16 * 1024 * 1024;
+                   const std::function<bool(double)>& progress = {}, const Reuse& reuse = {});
+    // Whether the colors need a frame's second texture (RawFrame::extras).
+    bool colorsNeedExtras() const;
+    static constexpr int kMaxRawPixels = 16 * 1024 * 1024;   // of one piece of a picture
     const core::ColorParams& colors() const { return m_colors; }
     double time() const { return m_time; }
 
@@ -143,6 +146,8 @@ public:
     bool prepareReference(const core::View& deepest, int w, int h);
     // The iteration limit a finished render asks for (Auto iterations), or 0 when the limit is fine.
     int raisedIterations(const PassStats& s, int maxIt, quint64 pixels, const core::View& v) const;
+    // Whether next to nothing escaped of what isn't known to be inside.
+    static bool allBlack(const PassStats& s, quint64 pixels);
 
     // At rest: when the newest picture is less than half a pixel from `v` (the end of a pan), moves `v` onto it, so
     // the picture is shown pixel for pixel instead of computed again. True if `v` changed.
@@ -251,7 +256,7 @@ private:
     bool shiftStep(const RawFrame& front, const PassParams& want, int dx, int dy, double budgetMs, bool moving,
                    const QElapsedTimer& timer);
     QImage renderImpl(const core::View& v, int w, int h, int ss, QString* error,
-                      const std::function<bool(double)>& progress, RawFrame* keep);
+                      const std::function<bool(double)>& progress, RawFrame* keep, const Reuse& reuse = {});
     // Buddhabrot: a counting renderer instead of the escape-time one.
     BuddhaParams buddhaParams(const core::View& v, int w, int h) const;
     static qint64 buddhaTarget(int w, int h) { return qint64(w) * h * 150; }

@@ -71,6 +71,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace {
 
@@ -2767,37 +2768,33 @@ bool MainWindow::recordZoomTo(const RecordSettings& s, const QString& path, QStr
             return m_view->probeEscapeTimes(v, w, h);
         });
     }
-    auto frame = [&](int i, QImage* out) {
-        QString e;
-        m_view->setColors(colorsAt(s.loop ? double(i) / n : 0.0));
-        auto goOn = [&](double) { return !progress || progress(done, total); };
-        *out = s.keyframes ? m_view->renderMovieFrame(viewAt(i), s.size.width(), s.size.height(), s.samplesPerSide,
-                                                      double(i) / s.fps, &e, goOn)
-                           : m_view->renderPicture(viewAt(i), s.size.width(), s.size.height(), s.samplesPerSide, &e,
-                                                   goOn, double(i) / s.fps);
-        if (out->isNull()) {
-            if (e == T("Cancelled.")) cancelled = true;
-            err = e;
+    // The frames in the order they are made: a loop's tail first, since its start is blended with it.
+    std::vector<int> order;
+    for (int i = n; i < total; ++i) order.push_back(i);
+    for (int i = 0; i < n; ++i) order.push_back(i);
+    bool keyed = false;
+    if (s.keyframes && !cancelled) {
+        std::vector<core::View> path;
+        for (const int i : order) path.push_back(viewAt(i));
+        keyed = m_view->beginMovieFrames(std::move(path), s.size.width(), s.size.height(), s.samplesPerSide);
+    }
+    auto goOn = [&](double) { return !progress || progress(done, total); };
+    QList<QImage> tail;
+    // A finished frame goes to the encoder (or is kept, a loop's tail).
+    auto handOver = [&](int i, QImage img) {
+        if (img.isNull()) {
+            if (err.isEmpty()) err = T("The graphics card didn't hand over a frame.");
             return false;
         }
         ++done;
-        if (progress && !progress(done, total)) {
+        if (!goOn(0)) {
             cancelled = true;
             return false;
         }
-        return true;
-    };
-    bool ok = !cancelled;
-    QList<QImage> tail;
-    for (int i = 0; i < k && ok; ++i) {
-        QImage img;
-        ok = frame(n + i, &img);
-        tail << img;
-    }
-    for (int i = 0; i < n && ok; ++i) {
-        QImage img;
-        ok = frame(i, &img);
-        if (!ok) break;
+        if (i >= n) {
+            tail << img;
+            return true;
+        }
         if (i < k) {
             // Fade from the copy one loop deeper into the start.
             QImage mixed = tail[i].convertToFormat(QImage::Format_RGB32);
@@ -2808,15 +2805,37 @@ bool MainWindow::recordZoomTo(const RecordSettings& s, const QString& path, QStr
             img = mixed;
         }
         // A few frames may wait for the encoder; more would only hold memory. The window stays responsive meanwhile.
-        while (writer->pending() > 6 && ok) {
-            if (progress && !progress(done, total)) {
+        while (writer->pending() > 6) {
+            if (!goOn(0)) {
                 cancelled = true;
+                return false;
+            }
+            QThread::msleep(1);
+        }
+        return writer->add(img);
+    };
+    bool ok = !cancelled;
+    size_t taken = 0;
+    for (const int i : order) {
+        if (!ok) break;
+        if (s.loop) m_view->setColors(colorsAt(double(i) / n));
+        const double time = double(i) / s.fps;
+        QString e;
+        if (!keyed) {
+            const QImage img = m_view->renderPicture(viewAt(i), s.size.width(), s.size.height(), s.samplesPerSide, &e, goOn, time);
+            if (img.isNull()) err = e;
+            ok = handOver(i, img);
+        } else {
+            // The card works on the next frames while the ones before are on their way.
+            if (m_view->movieFramesWaiting() >= render::MovieFrames::kAhead) ok = handOver(order[taken++], m_view->takeMovieFrame());
+            if (ok && !m_view->drawMovieFrame(time, &e, goOn)) {
+                err = e;
                 ok = false;
             }
-            QThread::msleep(4);
         }
-        if (ok) ok = writer->add(img);
+        if (e == T("Cancelled.")) cancelled = true;
     }
+    while (ok && m_view->movieFramesWaiting() > 0) ok = handOver(order[taken++], m_view->takeMovieFrame());
     m_view->setColors(m_colors);
     m_view->endMovie();
     if (ok) {

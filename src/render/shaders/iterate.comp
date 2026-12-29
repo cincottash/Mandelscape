@@ -20,6 +20,7 @@ struct BlaXEntry { vec4 ab; ivec2 e; float log2R; float pad; };
 layout(std430, binding = 3) readonly buffer BlaX { BlaXEntry blaX[]; };
 layout(std430, binding = 4) buffer Stats {
     uint maxN; uint maxIdx; uint glitches; uint nearMax; uint escaped; uint maxEscN; uint inside; uint unfinished;
+    uint reused; uint known;
 } stats;
 // The unfinished pixels: the list this dispatch adds to (stats.unfinished counts them) and the one it takes from.
 // Five uvec4 per pixel; the last word of the fourth holds the pixel's place (x in 15 bits, y in 15) and, at the
@@ -72,8 +73,60 @@ uniform bool uList;           // go on with the pixels of the list instead of st
 uniform uint uListCount;      // how many it holds
 uniform int uPixelSet;       // 0 every pixel; boxing: 1 to 4 (see main)
 uniform int uBlockBase;       // the tile's first entry in blockInside (4 big blocks, then 64 small ones)
-uniform bool uShallowCheck;   // shallow Mandelbrot views: the main cardioid and the period-2 disk are inside outright
-uniform vec2 uRefC;           // the reference point, for that check
+// The main cardioid and the disk to its left are inside outright, no iterations needed: core/KnownInside.h has the
+// formulas. Each one's value and slope at the view's center, over the view's scale, and the center's place.
+uniform bool uKnown;
+uniform vec3 uKnownCardioid;
+uniform vec3 uKnownDisk;
+uniform vec4 uKnownAt;        // cx - 1/4, cy, the sum of their squares, the view's scale
+
+bool knownInside(vec2 q)      // q: the offset from the view's center, 1 = half its height
+{
+    const float kRounding = 2.0e-6;   // (of single precision, some 30 times over: what is that close is iterated)
+    float s = uKnownAt.w, rr = dot(q, q), l = 2.0 * dot(uKnownAt.xy, q), qq = uKnownAt.z;
+    float d1 = dot(uKnownDisk.yz, q), d2 = s * rr;
+    if (uKnownDisk.x + d1 + d2 < -kRounding * (abs(uKnownDisk.x) + abs(d1) + d2)) return true;
+    float c1 = dot(uKnownCardioid.yz, q), c3 = s * s * rr * (2.0 * l + q.x), c4 = s * s * s * rr * rr;
+    float c2 = s * (l * l + 2.0 * qq * rr + uKnownAt.x * rr + q.x * l - 0.25 * q.y * q.y);
+    float size2 = s * (l * l + 2.0 * qq * rr + abs(uKnownAt.x) * rr + abs(q.x * l) + 0.25 * q.y * q.y);
+    return uKnownCardioid.x + c1 + c2 + c3 + c4 < -kRounding * (abs(uKnownCardioid.x) + abs(c1) + size2 + abs(c3) + c4);
+}
+
+// Another frame of twice the scale to take numbers over from: this frame's pixel p is its pixel (p + uFromD) / 2.
+uniform int uReuse;           // 0 there is none, 1 take its pixels, 2 averages between them as well
+uniform sampler2D uFrom0;
+uniform sampler2D uFrom1;
+uniform ivec2 uFromSize;
+uniform ivec2 uFromD;
+
+// The numbers of pixel p from that frame. False where they have to be computed: between its pixels near the set or in
+// chaotic spots, and wherever it found the inside (its limit may have been lower).
+bool takeOver(ivec2 p, out vec4 o0, out vec4 o1)
+{
+    ivec2 at = p + uFromD, i0 = at >> 1, odd = at & 1, i1 = i0 + odd;
+    if (any(lessThan(i0, ivec2(0))) || any(greaterThanEqual(i1, uFromSize))) return false;
+    vec4 a = texelFetch(uFrom0, i0, 0);
+    if (a.x < 0.0 || a.x >= float(uMaxIter)) return false;
+    o0 = a;
+    o1 = vec4(0.0);
+    if (odd == ivec2(0)) {
+        o1 = texelFetch(uFrom1, i0, 0);
+    } else {
+        if (uReuse < 2) return false;
+        vec4 b = texelFetch(uFrom0, ivec2(i1.x, i0.y), 0), c = texelFetch(uFrom0, ivec2(i0.x, i1.y), 0),
+             d = texelFetch(uFrom0, i1, 0);
+        float lo = min(min(a.x, b.x), min(c.x, d.x)), hi = max(max(a.x, b.x), max(c.x, d.x));
+        // The set is at least half the estimate away, so it can't pass between these pixels, and at this distance the
+        // escape time is so even that the average is off by less than a hundredth of an iteration.
+        float near = min(min(a.y, b.y), min(c.y, d.y));
+        if (lo < 0.0 || hi >= float(uMaxIter) || hi - lo > 1.0 || near < 8.0) return false;
+        o0 = 0.25 * (a + b + c + d);
+        float nl = length(o0.zw);
+        if (nl > 0.0) o0.zw /= nl;
+    }
+    o0.y = min(o0.y * 2.0, 1.0e18);   // the distance is in pixels, and these are half as large
+    return true;
+}
 
 const int BLOCK1 = 64, BLOCK2 = 16;
 
@@ -183,7 +236,7 @@ vec2 rebaseXF(int i, vec2 dz)
     return z;
 }
 
-shared uint sMaxN, sMaxIdx, sGlitch, sNear, sEsc, sMaxEsc, sInside, sUnfinished, sListBase;
+shared uint sMaxN, sMaxIdx, sGlitch, sNear, sEsc, sMaxEsc, sInside, sUnfinished, sListBase, sReused, sKnown;
 
 // |c + d| - |c|, by cases, exact when d is tiny next to c.
 float diffabs(float c, float d)
@@ -204,7 +257,7 @@ void main()
 {
     if (gl_LocalInvocationIndex == 0u) {
         sMaxN = 0u; sMaxIdx = 0u; sGlitch = 0u; sNear = 0u; sEsc = 0u; sMaxEsc = 0u; sInside = 0u;
-        sUnfinished = 0u;
+        sUnfinished = 0u; sReused = 0u; sKnown = 0u;
     }
     barrier();
 
@@ -238,8 +291,21 @@ void main()
         }
     }
 
+    // Numbers another frame already has: written at once, nothing to iterate.
+    if (inTile && !uList && !boxedInside && uReuse > 0) {
+        vec4 o0, o1;
+        if (takeOver(p, o0, o1)) {
+            imageStore(uOut0, p, o0);
+            imageStore(uOut1, p, o1);
+            atomicAdd(sEsc, 1u);
+            atomicAdd(sReused, 1u);
+            inTile = false;
+        }
+    }
+
     int n = 0;
     bool glitch = false;
+    bool known = false;     // in the main cardioid or its disk
     bool inside = true;
     float r2 = 0.0;
     vec2 z = vec2(0.0);
@@ -260,6 +326,7 @@ void main()
         vec2 q =(vec2(p) + 0.5 + uJitter - 0.5 * vec2(uSize)) * uInvHalfH;
         q.y = -q.y;
         vec2 qr = vec2(q.x * uRot.x - q.y * uRot.y, q.x * uRot.y + q.y * uRot.x);
+        if (uKnown && !uList && knownInside(qr)) known = boxedInside = true;
         // The derivative is kept as Dm * 2^De; dc/dq = rotation * scale.
         vec2 Dadd = uRot * uScaleM;
         // The Burning Ship and the Tricorn don't keep angles, so their derivative needs the second column too
@@ -285,12 +352,6 @@ void main()
         vec2 dz = uJulia ? dc : vec2(0.0);
         vec2 c = uJulia ? vec2(0.0) : dc;
         z = refF[0].xy + dz;
-        if (uShallowCheck && !uList) {
-            // Inside the main cardioid or the period-2 disk: inside for sure, no iterations needed.
-            vec2 cc = uRefC + dc;
-            float x = cc.x - 0.25, q = x * x + cc.y * cc.y;
-            if (q * (q + x) < 0.25 * cc.y * cc.y || (cc.x + 1.0) * (cc.x + 1.0) + cc.y * cc.y < 0.0625) boxedInside = true;
-        }
 #endif
         r2 = dot(z, z);
 
@@ -572,8 +633,10 @@ void main()
         uint un = uint(n);
         atomicMax(sMaxN, un);
         if (glitch) atomicAdd(sGlitch, 1u);
-        if (inside) atomicAdd(sInside, 1u);
-        else {
+        if (inside) {
+            atomicAdd(sInside, 1u);
+            if (known) atomicAdd(sKnown, 1u);
+        } else {
             atomicAdd(sEsc, 1u);
             atomicMax(sMaxEsc, un);
             if (n * 2 > uMaxIter) atomicAdd(sNear, 1u);
@@ -585,13 +648,15 @@ void main()
         if (uint(n) == sMaxN) atomicExchange(sMaxIdx, uint(p.y * uSize.x + p.x));
     }
     barrier();
-    if (gl_LocalInvocationIndex == 0u && sMaxN > 0u) {
+    if (gl_LocalInvocationIndex == 0u && (sMaxN > 0u || sReused > 0u)) {
         uint old = atomicMax(stats.maxN, sMaxN);
         if (sMaxN > old) stats.maxIdx = sMaxIdx;
+        if (sReused > 0u) atomicAdd(stats.reused, sReused);
         if (sGlitch > 0u) atomicAdd(stats.glitches, sGlitch);
         if (sNear > 0u) atomicAdd(stats.nearMax, sNear);
         if (sEsc > 0u) atomicAdd(stats.escaped, sEsc);
         if (sInside > 0u) atomicAdd(stats.inside, sInside);
+        if (sKnown > 0u) atomicAdd(stats.known, sKnown);
         atomicMax(stats.maxEscN, sMaxEsc);
     }
 }

@@ -49,7 +49,7 @@ bool sameFormula(const PassParams& a, const PassParams& b)
 bool sameWork(const PassParams& a, const PassParams& b)
 {
     return sameFormula(a, b) && a.maxIterations == b.maxIterations && a.wideRange == b.wideRange && a.boxing == b.boxing
-        && a.shallowCheck == b.shallowCheck;
+        && a.knownInside == b.knownInside;
 }
 
 // Everything but the place.
@@ -480,7 +480,7 @@ PassParams RenderCore::passParams(const core::View& v, int outW, int outH, int s
     // Cheap views (few iterations) don't gain from boxing's extra passes. The Burning Ship and the Tricorn aren't
     // polynomials of c, so their inside can have holes: no boxing there.
     p.boxing = m_boxing && m_colors.interiorStyle != int(core::InteriorStyle::Depth) && maxIt >= 4096 && m_fractal.classic();
-    p.shallowCheck = m_boxing && m_colors.interiorStyle != int(core::InteriorStyle::Depth) && m_fractal.classic();
+    p.knownInside = m_boxing && m_colors.interiorStyle != int(core::InteriorStyle::Depth) && m_fractal.classic();
     if (p.useBla && m_ref.orbit) {
         const core::FloatExp need = dcMaxFor(v, m_ref.orbit->request.x, m_ref.orbit->request.y, outW, outH);
         if (need > m_ref.bla->dcMax) p.useBla = false;   // the table would give wrong results this far out
@@ -503,9 +503,16 @@ int RenderCore::raisedIterations(const PassStats& s, int maxIt, quint64 pixels, 
     if (s.escaped > 0 && double(s.nearMax) > 0.01 * double(s.escaped) && double(s.nearMax) > 0.0005 * double(pixels))
         return std::min(maxIt * 2, cap);
     // Nearly everything "inside": deep down that usually means nothing has escaped *yet* (a black picture where the
-    // detail needs more iterations). Raise faster; the inside of a real cardioid or bulb stops at the cap.
-    if (double(s.inside) > 0.995 * double(pixels)) return std::min(maxIt * 4, cap);
+    // detail needs more iterations). Raise faster; the inside of a real minibrot stops at the cap.
+    if (allBlack(s, pixels)) return std::min(maxIt * 4, cap);
     return 0;
+}
+
+bool RenderCore::allBlack(const PassStats& s, quint64 pixels)
+{
+    // The main cardioid and its disk are black with every limit: they say nothing.
+    const double open = double(pixels) - double(s.known);
+    return open > 0.002 * double(pixels) && double(s.inside) - double(s.known) > 0.995 * open;
 }
 
 bool RenderCore::prepareReference(const core::View& deepest, int w, int h)
@@ -529,7 +536,7 @@ bool RenderCore::raiseLimit(const RawFrame& f, quint64 pixels)
     m_autoIterScaleLog2 = f.view.scale.log2Abs();
     m_dirty = true;
     // The next picture costs more: the pixels that were still going will go on.
-    const double going = pixels > 0 ? std::min(1.0, double(f.stats.inside) / double(pixels)) : 0.0;
+    const double going = pixels > 0 ? std::min(1.0, double(f.stats.inside - f.stats.known) / double(pixels)) : 0.0;
     const double dearer = 1.0 + going * (double(raised) / double(std::max(1, f.maxIterations)) - 1.0);
     if (m_msPerPixelFull > 0) m_msPerPixelFull *= dearer;
     for (double& c : m_recentCost)
@@ -551,7 +558,7 @@ bool RenderCore::roughPicture(const RawFrame& f, quint64 pixels, bool* black) co
 {
     // Of a picture that asked for more iterations: the pixels it cut off show as inside, black where the fractal has
     // its finest detail. About as many as escaped in the limit's top half, or nearly all of them.
-    *black = double(f.stats.inside) > 0.995 * double(pixels);
+    *black = allBlack(f.stats, pixels);
     return *black || double(f.stats.nearMax) > 0.02 * double(pixels);
 }
 
@@ -1604,17 +1611,27 @@ QImage RenderCore::renderImage(const core::View& v, int w, int h, int ss, QStrin
 }
 
 bool RenderCore::renderRaw(const core::View& v, int w, int h, int ss, RawFrame* out, QString* error,
-                           const std::function<bool(double)>& progress)
+                           const std::function<bool(double)>& progress, const Reuse& reuse)
 {
-    if (qint64(w) * h * ss * ss > kMaxRawPixels) {
+    if (std::max(w, h) * ss > 16384) {
         if (error) *error = T("The frame is too large to keep whole.");
         return false;
     }
-    return !renderImpl(v, w, h, ss, error, progress, out).isNull();
+    return !renderImpl(v, w, h, ss, error, progress, out, reuse).isNull();
+}
+
+bool RenderCore::colorsNeedExtras() const
+{
+    switch (core::ColorStyle(m_colors.style)) {
+    case core::ColorStyle::Gradient:
+    case core::ColorStyle::SineWaves:
+    case core::ColorStyle::Distance: return m_colors.interiorStyle == int(core::InteriorStyle::Depth);
+    default: return true;
+    }
 }
 
 QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QString* error,
-                              const std::function<bool(double)>& progress, RawFrame* keep)
+                              const std::function<bool(double)>& progress, RawFrame* keep, const Reuse& reuse)
 {
     if (!m_gpu.ready()) {
         if (error) *error = T("The graphics card renderer isn't available.");
@@ -1662,12 +1679,19 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
         return {};
     }
     RawFrame frame;
+    if (keep) std::swap(frame, *keep);
+    // A picture is colored like the window's; of a kept frame only what its colors need is kept.
+    auto params = [&](const core::View& pv, int pw, int ph, int pss) {
+        PassParams p = passParams(pv, pw, ph, pss, maxIt);
+        p.extras = !keep || colorsNeedExtras();
+        return p;
+    };
 
     // With Auto iterations, a small whole-view probe first settles the limit, so every piece uses the same one.
     if (m_fractal.autoIterations) {
         const int pw = std::max(16, std::min(w, 320)), ph = std::max(16, int(std::lround(double(h) * pw / w)));
         for (int raise = 0; raise < 6; ++raise) {
-            m_gpu.startPass(frame, passParams(v, pw, ph, 1, maxIt));
+            m_gpu.startPass(frame, params(v, pw, ph, 1));
             while (!m_gpu.continuePass(frame, kExportSliceMs)) {
                 if (progress && !progress(0.0)) {
                     m_gpu.freeFrame(frame);
@@ -1681,6 +1705,7 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
             m_autoIter = maxIt;
             m_autoIterScaleLog2 = v.scale.log2Abs();
             if (!ensureReference()) {
+                m_gpu.freeFrame(frame);
                 if (error) *error = T("The reference orbit couldn't be computed.");
                 return {};
             }
@@ -1714,8 +1739,7 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
             v.pointAt((cxPx - w / 2.0) / fullHalfH, -(cyPx - fullHalfH) / fullHalfH, &pv.cx, &pv.cy);
             pv.scale = v.scale * core::FloatExp(double(ph) / double(h));
             for (int attempt = 0; attempt < 3; ++attempt) {
-                const PassParams p = passParams(pv, pw, ph, ss, maxIt);
-                m_gpu.startPass(frame, p);
+                m_gpu.startPass(frame, params(pv, pw, ph, ss), reuse);
                 while (!m_gpu.continuePass(frame, kExportSliceMs)) {
                     const double done = (double(donePixels) + m_gpu.passProgress() * mine.width() * mine.height()) / double(totalPixels);
                     if (progress && !progress(done)) {
@@ -1743,7 +1767,6 @@ QImage RenderCore::renderImpl(const core::View& v0, int w, int h, int ss, QStrin
                 // The raw numbers stay on the graphics card for the caller; nothing is colored.
                 frame.view = pv;
                 frame.maxIterations = maxIt;
-                m_gpu.freeFrame(*keep);
                 *keep = frame;
                 frame = RawFrame();
                 donePixels += qint64(pw) * ph;
