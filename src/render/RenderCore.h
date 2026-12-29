@@ -164,7 +164,7 @@ public:
     // The Buddhabrot's picture() has this many pixels of margin around the view on each side (0 for the others).
     int pictureMargin() const;
     // Testing: as if finished pictures had shown that a pixel costs this much.
-    void setPixelCostForTests(double ms) { m_msPerPixelFull = ms; }
+    void setPixelCostForTests(double ms) { m_msPerPixelFull = ms; m_serialMs = 0; }
     // Testing: renderImage() keeps the raw numbers of its last piece here when this is on.
     bool captureRaw = false;
     std::vector<float> capturedRaw0, capturedRaw1;
@@ -197,8 +197,17 @@ private:
     bool collectWorker();   // true if a new reference was uploaded
     void stopWorker();
     PassParams passParams(const core::View& v, int outW, int outH, int ss, int maxIt) const;
-    void afterFullPass(const RawFrame& f);
+    // Raises the learned iteration limit when a finished frame asks for it (`pixels`: the ones it computed).
+    bool raiseLimit(const RawFrame& f, quint64 pixels);
+    // Of a frame that asked for more: whether what it cut off shows (`black`: next to nothing but black).
+    bool roughPicture(const RawFrame& f, quint64 pixels, bool* black) const;
+    bool afterFullPass(const RawFrame& f);   // true if it raised the limit
     void afterShiftedPass(const RawFrame& f);
+    // No picture shows this view, not even a part of it: the view jumped to another place or fractal.
+    bool nothingShows(const core::View& shown) const;
+    void drawLastPlace(int w, int h, const QColor& background);   // the screen as it was before the jump
+    // blurOf(), for pictures drawn down to `least` of their size.
+    double blurWithin(const ColorTarget& t, const core::View& v, double least) const;
     void showFrame(const RawFrame& f);   // a finished frame's colors become the newest picture
     // Before a new picture (of view `incoming`, or null): which of the two kept goes (the new one takes its place)
     // and which stays underneath. The one that goes is kept with the others when it may be of use again.
@@ -280,6 +289,8 @@ private:
     core::ColorParams m_colors;
     core::View m_view;
     core::View m_shownView;
+    core::View m_lastPlace;         // the last view on the screen that a picture showed
+    QElapsedTimer m_lostSince;      // since none does (invalid while one does)
     int m_w = 800, m_h = 600, m_ss = 1;
     int m_askedSs = 1;              // setSupersampling()'s
     double m_time = 0;
@@ -333,6 +344,8 @@ private:
     std::vector<AheadLimit> m_aheadLimits;
     int m_picturesComputed = 0;
     double m_msPerPixelFull = -1;   // the measured cost of a full-resolution pixel, for preview sizing
+    double m_serialMs = 0;          // ...and of a picture of next to no pixels: a picture takes both together
+    static double pixelCost(const RawFrame& f);   // the first, as frame f shows it
     double m_recentCost[3] = {-1, -1, -1};   // of the last full pictures
     unsigned m_recentCostAt = 0;
     int m_autoIter = 1000;

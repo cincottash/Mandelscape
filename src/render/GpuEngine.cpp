@@ -592,7 +592,7 @@ void GpuEngine::beginFrame(RawFrame& frame, const PassParams& p)
     frame.rawH = frame.outH * frame.ss;
     frame.complete = false;
     frame.stats = PassStats();
-    frame.gpuMs = 0;
+    frame.gpuMs = frame.serialMs = 0;
     frame.maxIterations = p.maxIterations;
     frame.shifted = false;
     frame.computedPixels = 0;
@@ -918,6 +918,13 @@ bool GpuEngine::continuePass(RawFrame& frame, double budgetMs)
         // A round with next to no work is all round trip (its steps, half a microsecond each, taken off).
         if (pixels < 16384 && budget <= 1024)
             m_roundTripMs = 0.7 * m_roundTripMs + 0.3 * std::clamp(roundMs - 5e-4 * double(budget), 0.05, 5.0);
+        // How long one step takes when next to nothing else runs: a pixel's steps come one after the other, so a round
+        // takes at least all of them, however few its pixels are.
+        if (pixels < 16384 && budget >= 1024 && unfinished > 0) {
+            const double per = std::max(0.0, roundMs - m_roundTripMs) / double(budget);
+            m_msPerSerialStep = 0.7 * m_msPerSerialStep + 0.3 * std::clamp(per, 1e-4, 1e-2);
+        }
+        frame.serialMs += std::min(roundMs, m_roundTripMs + m_msPerSerialStep * double(budget));
         const double workMs = std::max(roundMs - m_roundTripMs, 0.2 * roundMs);
         // A round that ran well over its time: the next ones get proportionally less. Rounds with time to spare
         // win it back a step at a time.
@@ -1223,7 +1230,7 @@ void GpuEngine::endScreen(const core::ColorParams& c)
 }
 
 void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int screenW, int screenH, const QColor& bg,
-                        bool over, const ScreenLook& look, double opacity)
+                        bool over, const ScreenLook& look, double opacity, double rim)
 {
     if (!m_ready) return;
     glViewport(0, 0, screenW, screenH);
@@ -1260,7 +1267,16 @@ void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int s
         && picture.w == int(std::lround(screenW * density)) && picture.h == int(std::lround(screenH * density)))
         box = int(std::round(density));
     const bool sharp = density < 0.97, shrunk = density > 1.03 && box == 0;
-    if (shrunk) {
+    // Does it reach every corner of the screen?
+    bool covers = true;
+    for (const double sx : {-1.0, 1.0})
+        for (const double sy : {-1.0, 1.0}) {
+            const double qx = sx * double(screenW) / double(std::max(screenH, 1)), qy = sy;
+            const double ox = m[0] * qx + m[2] * qy + tx, oy = m[1] * qx + m[3] * qy + ty;
+            if (std::fabs(ox) > double(picture.w) / double(std::max(picture.h, 1)) + 1e-3 || std::fabs(oy) > 1.0 + 1e-3) covers = false;
+        }
+    const bool around = !over && !covers && !picture.fixed;   // what lies past it is filled from its smaller copies
+    if (shrunk || around) {
         if (!picture.mips) {
             glGenerateMipmap(GL_TEXTURE_2D);
             const_cast<ColorTarget&>(picture).mips = true;
@@ -1296,26 +1312,18 @@ void GpuEngine::display(const ColorTarget& picture, const core::View& cur, int s
     // sharpness and glow). Not when it covers the whole screen: then nothing of the other one may show through.
     float feather = 0.f;
     if (over) {
-        const double screenAspect = double(screenW) / double(std::max(screenH, 1));
-        const double pictureAspect = double(picture.w) / double(std::max(picture.h, 1));
-        bool covers = true;
-        for (const double sx : {-1.0, 1.0})
-            for (const double sy : {-1.0, 1.0}) {
-                const double qx = sx * screenAspect, qy = sy;
-                const double ox = m[0] * qx + m[2] * qy + tx, oy = m[1] * qx + m[3] * qy + ty;
-                if (std::fabs(ox) > pictureAspect + 1e-3 || std::fabs(oy) > 1.0 + 1e-3) covers = false;
-            }
-        if (!covers) feather = 0.04f;
+        if (!covers) feather = float(rim);
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);   // the screen's own alpha stays
     }
     glUniform1f(loc("uFeather"), feather);
+    glUniform1f(loc("uAround"), around ? float(std::max(1.0, std::log2(double(picture.h) / 12.0))) : 0.f);
     glUniform1f(loc("uOpacity"), float(std::clamp(opacity, 0.0, 1.0)));
     glBindVertexArray(m_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
     if (over) glDisable(GL_BLEND);
-    if (shrunk) glBindSampler(0, 0);
+    if (shrunk || around) glBindSampler(0, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glUseProgram(0);
 }

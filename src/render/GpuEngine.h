@@ -53,6 +53,7 @@ struct RawFrame {
     bool complete = false;
     PassStats stats;
     double gpuMs = 0;             // time spent computing it
+    double serialMs = 0;          // the part of it that even a picture of a few pixels would have taken (about)
     int maxIterations = 0;
     long refId = 0;               // which reference orbit it was computed with (set by the caller)
     int divisor = 1;              // 1 = full resolution, 4 = a quarter-size preview (set by the caller)
@@ -99,6 +100,7 @@ struct ColorTarget {
                                   // keeps every anti-aliasing sample (zoomed in that far it is still pixel-sharp)
     bool plain = false;           // without the color adjustments and effects: the screen adds them (ScreenLook)
     int ss = 1;                   // the anti-aliasing it was computed with (samples per pixel side)
+    bool rough = false;           // made with too few iterations, with one that has more to follow (set by the caller)
     quint64 usedAt = 0;           // when it was last drawn (RenderCore's count of screens), for the kept pictures
 };
 
@@ -194,9 +196,10 @@ public:
     void beginScreen(int w, int h);
     void endScreen(const core::ColorParams& c);
     // `vignette` and `grain` are the screen's (ColorParams' values): pictures made for the window don't carry them.
-    // `opacity`: drawn over, how much of the picture shows (1 = all of it). `look`: what the screen adds to it.
+    // `opacity`: drawn over, how much of the picture shows (1 = all of it). `look`: what the screen adds to it. `rim`:
+    // drawn over without covering the screen, how wide its edge fades out (a share of its height).
     void display(const ColorTarget& picture, const core::View& current, int screenW, int screenH, const QColor& bg,
-                 bool over = false, const ScreenLook& look = {}, double opacity = 1.0);
+                 bool over = false, const ScreenLook& look = {}, double opacity = 1.0, double rim = 0.04);
     QImage readTarget(const ColorTarget& t);
     // The raw numbers of a frame (4 floats per raw pixel, row 0 at the top): which = 0 or 1. For tests.
     std::vector<float> readRaw(const RawFrame& f, int which);
@@ -287,6 +290,8 @@ public:
     // Boxing flags per tile: 4 big blocks (64 pixels) and 64 small ones (16 pixels), as the shaders expect.
     static constexpr int kBlocksPerTile = 4 + 64;
     void setChunkForTests(int iterations) { m_chunkOverride = iterations; }   // 0 = normal
+    // What one iteration of one pixel costs on this card (ms), of many pixels at once.
+    double msPerPixelStep() const { return msPerStep(); }
 
 private:
     int m_chunkOverride = 0;
@@ -299,6 +304,8 @@ private:
     // What a round takes beyond its work (ms): asking the card and waiting for the answer. A tenth of a millisecond on
     // an idle card, several when another program uses it too. Then fewer, longer rounds.
     double m_roundTripMs = 0.1;
+    // How long one step of a single pixel takes (ms), measured in rounds of few pixels.
+    double m_msPerSerialStep = 1e-3;
     // How much of the estimated work a round gets (1 = all): cut when a round ran longer than the time it was given
     // (the estimate was too low for those pixels), raised again as rounds leave time over.
     double m_roundShare = 1.0;
